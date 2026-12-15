@@ -6,6 +6,7 @@ const en = {
 	'error.code_required': 'A verification code is required',
 	'error.run_setup': 'Run setup before enabling 2FA',
 	'error.invalid_code': 'Invalid verification code',
+	'error.already_enabled': 'Two-factor authentication is already on. Turn it off with a current code before setting it up again.',
 	// Front end
 	// Login challenge
 	'challenge.code_label': 'Authentication code',

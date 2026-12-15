@@ -15,6 +15,9 @@ settings page where each user enables, configures, or disables their own 2FA.
 npm install @maxal_studio/kratosjs-plugin-2fa
 ```
 
+Version 4 needs `@maxal_studio/kratosjs` `^4.0.0`. For KratosJs 3, install
+`@maxal_studio/kratosjs-plugin-2fa@3`.
+
 ## Setup
 
 The plugin has two halves — register both.
@@ -36,11 +39,15 @@ panel
 `issuer` is the label shown in the user's authenticator app (defaults to `KratosJs`).
 
 On a SQL driver the plugin registers its migration automatically; the `user_two_factor`
-table is created on start.
+table is created on start. The migration is written for MySQL and MariaDB: on PostgreSQL or
+SQLite, start the panel with `{ migrate: false, updateSchema: true }` so the schema generator
+creates the table.
 
 ### 2. Client
 
-Add the plugin's client manifest in your admin entry:
+Nothing to do in an app scaffolded by the KratosJs CLI: the plugin declares its client in
+`package.json`, and the admin entry's `virtual:kratos-client` import bundles it. If your admin
+entry lists plugins by hand, add the client manifest there:
 
 ```ts
 import { mountAdminPanel } from '@maxal_studio/kratosjs-react';
@@ -55,3 +62,13 @@ the login screen prompts for a 6-digit code whenever a user has 2FA enabled.
 ## Options
 
 - **`issuer`** (default `'KratosJs'`) — name shown for the account in authenticator apps.
+
+## Security
+
+- The code step uses KratosJs auth challenges, so failed codes count against
+  `panel.auth({ challengeAttempts })` (5 attempts per challenge by default).
+- Turning 2FA off needs a current code.
+- While 2FA is on, `POST /auth/2fa/setup` answers `409`: a new secret can only be set up after
+  turning 2FA off, so a stolen session cannot replace the user's authenticator.
+- The TOTP secret is stored as is in `user_two_factor.secret`: protect database access and
+  backups accordingly.

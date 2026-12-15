@@ -6,6 +6,7 @@ const sq = {
 	'error.code_required': 'Kërkohet një kod verifikimi',
 	'error.run_setup': 'Kryeni konfigurimin para se të aktivizoni 2FA',
 	'error.invalid_code': 'Kod verifikimi i pavlefshëm',
+	'error.already_enabled': 'Autentifikimi me dy faktorë është tashmë aktiv. Çaktivizojeni me një kod aktual para se ta konfiguroni sërish.',
 	// Front end
 	'challenge.code_label': 'Kodi i autentifikimit',
 	'challenge.hint': 'Shkruani kodin 6-shifror nga aplikacioni juaj i autentifikimit.',

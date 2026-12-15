@@ -146,6 +146,10 @@ export class TwoFactorPlugin extends Plugin {
   /**
    * POST /auth/2fa/setup — generate a fresh (unconfirmed) secret and return the otpauth
    * URL + QR data URL so the user can add it to their authenticator app.
+   *
+   * Refused (409) while 2FA is active: replacing the secret would turn the protection
+   * off, so a signed-in session alone (a stolen token, an unlocked laptop) could swap in
+   * its own authenticator. Disabling first needs a current code.
    */
   private async handleSetup(
     req: KratosRequest,
@@ -158,11 +162,15 @@ export class TwoFactorPlugin extends Plugin {
     }
 
     const em = this.panel.getEm();
-    const secret = generateSecret();
-
     let record = await this.findRecord(em, user.id);
+    if (record?.enabled) {
+      res.status(409).json({ error: t("2fa:error.already_enabled") });
+      return;
+    }
+
+    const secret = generateSecret();
     if (record) {
-      // Re-enrolling: replace the secret and require confirmation again.
+      // A setup that was never confirmed: replace its secret.
       record.secret = secret;
       record.enabled = false;
     } else {
