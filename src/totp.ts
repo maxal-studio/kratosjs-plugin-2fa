@@ -20,6 +20,20 @@ export function verifyToken(token: string, secret: string): boolean {
 	}
 }
 
+/**
+ * The TOTP time step `token` is valid for (`floor(now / step)` plus otplib's accepted
+ * drift), or null when it doesn't match. Storing the last used step makes a code single-use.
+ */
+export function matchStep(token: string, secret: string, now = Date.now()): number | null {
+	try {
+		const delta = authenticator.checkDelta(token, secret);
+		if (delta === null) return null;
+		return Math.floor(now / 1000 / authenticator.allOptions().step) + delta;
+	} catch {
+		return null;
+	}
+}
+
 /** Generate the current code for a secret (used in tests / debugging). */
 export function generateToken(secret: string): string {
 	return authenticator.generate(secret);

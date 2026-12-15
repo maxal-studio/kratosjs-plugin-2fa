@@ -68,6 +68,10 @@ the login screen prompts for a 6-digit code whenever a user has 2FA enabled.
 - The code step uses KratosJs auth challenges, so failed codes count against
   `panel.auth({ challengeAttempts })` (5 attempts per challenge by default).
 - Turning 2FA off needs a current code.
+- Each code is accepted **once** (sign-in, enable, disable): the time step of the last
+  accepted code is stored in `user_two_factor.last_used_step`, so an observed or reused code
+  is refused.
+- Enable and disable allow 5 wrong codes per user in 15 minutes, then answer `429`.
 - While 2FA is on, `POST /auth/2fa/setup` answers `409`: a new secret can only be set up after
   turning 2FA off, so a stolen session cannot replace the user's authenticator.
 - The TOTP secret is stored as is in `user_two_factor.secret`: protect database access and

@@ -14,6 +14,8 @@ export interface IUserTwoFactor {
 	secret: string;
 	/** Whether 2FA enrollment has been confirmed and is enforced at login. */
 	enabled: boolean;
+	/** The TOTP time step of the last accepted code: a code is accepted once. */
+	lastUsedStep?: number | null;
 	createdAt: Date;
 }
 
@@ -28,6 +30,7 @@ export function createUserTwoFactorEntity(driver: DriverKind): EntitySchema<IUse
 			userId: { type: 'string', unique: true },
 			secret: { type: 'string' },
 			enabled: { type: 'boolean', default: false },
+			lastUsedStep: { type: 'integer', nullable: true },
 			createdAt: { type: 'Date', onCreate: () => new Date() },
 		} as any,
 	});

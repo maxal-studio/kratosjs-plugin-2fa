@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TwoFactorPlugin } from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 
@@ -8,6 +8,18 @@ import { generateSecret, generateToken } from './totp';
 const USER = { id: 'b1f8c7a2-0000-4000-8000-000000000001', email: 'ada@example.com' };
 let record: any;
 let routes: Record<string, (req: any, res: any) => Promise<void>>;
+let challenge: any;
+
+// The atomic "use this time step once" update: matches when the stored step is older
+function matches(row: any, where: any): boolean {
+	if (!row) return false;
+	return Object.entries(where).every(([key, cond]: [string, any]) => {
+		if (key === '$or') return cond.some((branch: any) => matches(row, branch));
+		if (cond === null) return row[key] == null;
+		if (cond && typeof cond === 'object' && '$lt' in cond) return row[key] != null && row[key] < cond.$lt;
+		return row[key] === cond;
+	});
+}
 
 const em = {
 	findOne: async () => record,
@@ -19,6 +31,11 @@ const em = {
 		record = null;
 	},
 	flush: async () => {},
+	nativeUpdate: async (_e: unknown, where: any, data: any) => {
+		if (!matches(record, where)) return 0;
+		Object.assign(record, data);
+		return 1;
+	},
 };
 
 function fakePanel() {
@@ -28,6 +45,9 @@ function fakePanel() {
 			getDriverKind: () => 'sql',
 			getEm: () => em,
 			getBasePath: () => '/kratosjs/api',
+			registerAuthChallenge: (provider: any) => {
+				challenge = provider;
+			},
 			route: (method: string, path: string, ...rest: any[]) => {
 				routes[`${method} ${path}`] = rest[rest.length - 1];
 			},
@@ -96,5 +116,46 @@ describe('2FA setup', () => {
 			disabled: true,
 		});
 		expect(record).toBeNull();
+	});
+});
+
+describe('codes are single-use and attempts are limited', () => {
+	afterEach(() => vi.useRealTimers());
+
+	it('refuses a login code that was already used', async () => {
+		const secret = generateSecret();
+		record = { id: 1, userId: USER.id, secret, enabled: true };
+		const ctx = { getEm: () => em };
+		const code = generateToken(secret);
+		expect(await challenge.verify(USER, { code }, ctx)).toBe(true);
+		expect(await challenge.verify(USER, { code }, ctx)).toBe(false);
+	});
+
+	it('refuses to disable with the code that just enabled 2FA, and accepts the next one', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-15T10:00:05Z'));
+		const setup = await call('post /auth/2fa/setup');
+		record.id = 1;
+		const code = generateToken(setup.body.secret);
+		expect((await call('post /auth/2fa/enable', { code })).body).toEqual({ enabled: true });
+		expect((await call('post /auth/2fa/disable', { code })).statusCode).toBe(400);
+
+		vi.setSystemTime(new Date('2026-12-15T10:00:35Z'));
+		expect((await call('post /auth/2fa/disable', { code: generateToken(setup.body.secret) })).body).toEqual({
+			disabled: true,
+		});
+	});
+
+	it('blocks enable/disable after 5 wrong codes, even with a right one', async () => {
+		const secret = generateSecret();
+		record = { id: 1, userId: USER.id, secret, enabled: true };
+		const right = generateToken(secret);
+		const wrong = right === '000000' ? '111111' : '000000';
+		for (let i = 0; i < 5; i++) {
+			expect((await call('post /auth/2fa/disable', { code: wrong })).statusCode).toBe(400);
+		}
+		const blocked = await call('post /auth/2fa/disable', { code: right });
+		expect(blocked.statusCode).toBe(429);
+		expect(record).not.toBeNull();
 	});
 });

@@ -6,8 +6,10 @@ import {
   KratosRequest,
   KratosReply,
   adminRoute,
+  ChallengeAttemptLimiter,
   t,
 } from "@maxal_studio/kratosjs";
+import crypto from "crypto";
 import en from "./lang/en";
 import sq from "./lang/sq";
 import type { EntityManager, EntitySchema } from "@mikro-orm/core";
@@ -16,9 +18,10 @@ import {
   type IUserTwoFactor,
 } from "./entities/UserTwoFactor";
 import { Migration20260101000000CreateUserTwoFactor } from "./migrations/sql/Migration20260101000000CreateUserTwoFactor";
+import { Migration20261215000000AddLastUsedStep } from "./migrations/sql/Migration20261215000000AddLastUsedStep";
 import {
   generateSecret,
-  verifyToken,
+  matchStep,
   buildOtpAuthUrl,
   buildQrDataUrl,
 } from "./totp";
@@ -44,6 +47,14 @@ export class TwoFactorPlugin extends Plugin {
   private readonly options: TwoFactorPluginOptions;
   private panel!: Panel;
   private entity!: EntitySchema<IUserTwoFactor>;
+  /**
+   * Wrong codes on enable/disable, per user: 5 in 15 minutes, then 429. (Login codes are
+   * limited by core's challenge limiter.)
+   */
+  private readonly manageAttempts = new ChallengeAttemptLimiter({
+    perUser: 5,
+    windowSeconds: 900,
+  });
 
   constructor(options: TwoFactorPluginOptions = {}) {
     super();
@@ -62,7 +73,10 @@ export class TwoFactorPlugin extends Plugin {
     this.entity = createUserTwoFactorEntity(driver);
     panel.registerEntities([this.entity]);
     if (driver === "sql") {
-      panel.registerMigrations([Migration20260101000000CreateUserTwoFactor]);
+      panel.registerMigrations([
+        Migration20260101000000CreateUserTwoFactor,
+        Migration20261215000000AddLastUsedStep,
+      ]);
     }
 
     // The universal extension point: pause login with a TOTP step when the user is enrolled.
@@ -85,7 +99,7 @@ export class TwoFactorPlugin extends Plugin {
         if (typeof code !== "string") {
           return false;
         }
-        return verifyToken(code, record.secret);
+        return this.useCode(ctx.getEm(), record, code);
       },
       // Nothing sensitive is sent to the client — the secret never leaves the server here.
       getChallengeData: () => ({}),
@@ -128,6 +142,58 @@ export class TwoFactorPlugin extends Plugin {
     }
     const record = await this.findRecord(this.panel.getEm(), user.id);
     res.json({ enabled: !!record && record.enabled === true });
+  }
+
+  /**
+   * Accept `code` once: it must match the secret, and its time step must be newer than the
+   * last accepted one. The step is claimed with one conditional update, so two requests
+   * with the same code can't both pass.
+   */
+  private async useCode(
+    em: EntityManager,
+    record: IUserTwoFactor,
+    code: string,
+  ): Promise<boolean> {
+    const step = matchStep(code, record.secret);
+    if (step === null) return false;
+    const claimed = await em.nativeUpdate(
+      this.entity,
+      {
+        id: record.id,
+        $or: [{ lastUsedStep: null }, { lastUsedStep: { $lt: step } }],
+      } as any,
+      { lastUsedStep: step } as any,
+    );
+    if (claimed !== 1) return false;
+    record.lastUsedStep = step;
+    return true;
+  }
+
+  /**
+   * Check a code for enable/disable under the per-user attempt limit. Answers the reply
+   * (429 or 400) and returns false when the code is refused.
+   */
+  private async checkManageCode(
+    em: EntityManager,
+    userId: string,
+    record: IUserTwoFactor,
+    code: string,
+    res: KratosReply,
+  ): Promise<boolean> {
+    const attempt = crypto.randomUUID();
+    const userKey = `2fa-manage:${userId}`;
+    if (!this.manageAttempts.reserve(attempt, userKey, 60_000)) {
+      res
+        .status(429)
+        .json({ error: t("2fa:error.too_many_attempts"), code: "too_many_attempts" });
+      return false;
+    }
+    if (!(await this.useCode(em, record, code))) {
+      res.status(400).json({ error: t("2fa:error.invalid_code") });
+      return false;
+    }
+    this.manageAttempts.recordSuccess(attempt, userKey, 60_000);
+    return true;
   }
 
   private get issuer(): string {
@@ -216,8 +282,7 @@ export class TwoFactorPlugin extends Plugin {
       return;
     }
 
-    if (!verifyToken(code, record.secret)) {
-      res.status(400).json({ error: t("2fa:error.invalid_code") });
+    if (!(await this.checkManageCode(em, String(user.id), record, code, res))) {
       return;
     }
 
@@ -247,8 +312,12 @@ export class TwoFactorPlugin extends Plugin {
 
     const em = this.panel.getEm();
     const record = await this.findRecord(em, user.id);
-    if (!record || !verifyToken(code, record.secret)) {
+    if (!record) {
+      // Nothing to disable (and no secret to guess against)
       res.status(400).json({ error: t("2fa:error.invalid_code") });
+      return;
+    }
+    if (!(await this.checkManageCode(em, String(user.id), record, code, res))) {
       return;
     }
 
