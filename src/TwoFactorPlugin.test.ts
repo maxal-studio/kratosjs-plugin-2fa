@@ -61,8 +61,9 @@ function fakePanel() {
 }
 
 function reply() {
-	const r: any = { statusCode: 200 };
+	const r: any = { statusCode: 200, headers: {} };
 	r.status = (c: number) => ((r.statusCode = c), r);
+	r.header = (name: string, value: string) => ((r.headers[name] = value), r);
 	r.json = (b: unknown) => ((r.body = b), r);
 	return r;
 }
@@ -156,6 +157,21 @@ describe('codes are single-use and attempts are limited', () => {
 		}
 		const blocked = await call('post /auth/2fa/disable', { code: right });
 		expect(blocked.statusCode).toBe(429);
+		expect(blocked.body).toMatchObject({ code: 'too_many_attempts' });
+		expect(Number(blocked.headers['Retry-After'])).toBeGreaterThan(0);
 		expect(record).not.toBeNull();
+	});
+
+	it('answers errors in the panel error shape (message, code), keeping `error` for older clients', async () => {
+		const res = await call('post /auth/2fa/enable', {});
+		expect(res.statusCode).toBe(400);
+		expect(res.body).toMatchObject({ code: 'code_required', message: expect.any(String) });
+		expect(res.body.error).toBe(res.body.message);
+
+		const conflict = await (async () => {
+			record = { userId: USER.id, secret: generateSecret(), enabled: true };
+			return call('post /auth/2fa/setup');
+		})();
+		expect(conflict.body).toMatchObject({ code: 'already_enabled' });
 	});
 });

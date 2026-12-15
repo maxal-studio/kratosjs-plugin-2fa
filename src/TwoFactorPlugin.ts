@@ -7,8 +7,12 @@ import {
   KratosReply,
   adminRoute,
   ChallengeAttemptLimiter,
+  HttpError,
+  TooManyRequestsError,
+  sendError,
   t,
 } from "@maxal_studio/kratosjs";
+
 import crypto from "crypto";
 import en from "./lang/en";
 import sq from "./lang/sq";
@@ -26,6 +30,14 @@ import {
   buildQrDataUrl,
 } from "./totp";
 import { TwoFactorPage } from "./TwoFactorPage";
+
+/** Older clients read `error`: answers keep it as a copy of `message` (KratosJs 4 error shape). */
+const LEGACY = { legacyErrorField: true };
+
+/** Answer an error in the panel's shape (`{ message, code, requestId }`, `formatError`). */
+function fail(res: KratosReply, status: number, message: string, code: string): void {
+  sendError(res, new HttpError(status, message, { code }), undefined, LEGACY);
+}
 
 /** The challenge type this plugin registers. Must match the client `authChallenges` key. */
 export const TWO_FACTOR_CHALLENGE_TYPE = "2fa-totp";
@@ -137,7 +149,7 @@ export class TwoFactorPlugin extends Plugin {
   ): Promise<void> {
     const user = req.authUser;
     if (!user) {
-      res.status(401).json({ error: t("2fa:error.auth_required") });
+      fail(res, 401, t("2fa:error.auth_required"), "auth_required");
       return;
     }
     const record = await this.findRecord(this.panel.getEm(), user.id);
@@ -183,13 +195,19 @@ export class TwoFactorPlugin extends Plugin {
     const attempt = crypto.randomUUID();
     const userKey = `2fa-manage:${userId}`;
     if (!this.manageAttempts.reserve(attempt, userKey, 60_000)) {
-      res
-        .status(429)
-        .json({ error: t("2fa:error.too_many_attempts"), code: "too_many_attempts" });
+      sendError(
+        res,
+        new TooManyRequestsError(t("2fa:error.too_many_attempts"), {
+          code: "too_many_attempts",
+          retryAfter: 60,
+        }),
+        undefined,
+        LEGACY,
+      );
       return false;
     }
     if (!(await this.useCode(em, record, code))) {
-      res.status(400).json({ error: t("2fa:error.invalid_code") });
+      fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
       return false;
     }
     this.manageAttempts.recordSuccess(attempt, userKey, 60_000);
@@ -223,14 +241,14 @@ export class TwoFactorPlugin extends Plugin {
   ): Promise<void> {
     const user = req.authUser;
     if (!user) {
-      res.status(401).json({ error: t("2fa:error.auth_required") });
+      fail(res, 401, t("2fa:error.auth_required"), "auth_required");
       return;
     }
 
     const em = this.panel.getEm();
     let record = await this.findRecord(em, user.id);
     if (record?.enabled) {
-      res.status(409).json({ error: t("2fa:error.already_enabled") });
+      fail(res, 409, t("2fa:error.already_enabled"), "already_enabled");
       return;
     }
 
@@ -265,20 +283,20 @@ export class TwoFactorPlugin extends Plugin {
   ): Promise<void> {
     const user = req.authUser;
     if (!user) {
-      res.status(401).json({ error: t("2fa:error.auth_required") });
+      fail(res, 401, t("2fa:error.auth_required"), "auth_required");
       return;
     }
 
     const code = (req.body as { code?: unknown })?.code;
     if (typeof code !== "string") {
-      res.status(400).json({ error: t("2fa:error.code_required") });
+      fail(res, 400, t("2fa:error.code_required"), "code_required");
       return;
     }
 
     const em = this.panel.getEm();
     const record = await this.findRecord(em, user.id);
     if (!record) {
-      res.status(400).json({ error: t("2fa:error.run_setup") });
+      fail(res, 400, t("2fa:error.run_setup"), "run_setup");
       return;
     }
 
@@ -300,13 +318,13 @@ export class TwoFactorPlugin extends Plugin {
   ): Promise<void> {
     const user = req.authUser;
     if (!user) {
-      res.status(401).json({ error: t("2fa:error.auth_required") });
+      fail(res, 401, t("2fa:error.auth_required"), "auth_required");
       return;
     }
 
     const code = (req.body as { code?: unknown })?.code;
     if (typeof code !== "string") {
-      res.status(400).json({ error: t("2fa:error.code_required") });
+      fail(res, 400, t("2fa:error.code_required"), "code_required");
       return;
     }
 
@@ -314,7 +332,7 @@ export class TwoFactorPlugin extends Plugin {
     const record = await this.findRecord(em, user.id);
     if (!record) {
       // Nothing to disable (and no secret to guess against)
-      res.status(400).json({ error: t("2fa:error.invalid_code") });
+      fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
       return;
     }
     if (!(await this.checkManageCode(em, String(user.id), record, code, res))) {

@@ -4,6 +4,13 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### Changed
+
+- The `/auth/2fa/*` routes answer errors in the panel's error shape: `{ message, code,
+  requestId }` (`code_required`, `invalid_code`, `already_enabled`, `run_setup`,
+  `auth_required`, `too_many_attempts`), through `panel.http({ formatError })`. `error` stays
+  as a copy of `message` for older clients. The 429 sends `Retry-After`.
+
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^4.0.0` together with this plugin.
