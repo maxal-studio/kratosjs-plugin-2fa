@@ -158,7 +158,8 @@ describe('codes are single-use and attempts are limited', () => {
 		const blocked = await call('post /auth/2fa/disable', { code: right });
 		expect(blocked.statusCode).toBe(429);
 		expect(blocked.body).toMatchObject({ code: 'too_many_attempts' });
-		expect(Number(blocked.headers['Retry-After'])).toBeGreaterThan(0);
+		// The block lasts the 15-minute window, not a minute: don't invite retries before it ends
+		expect(Number(blocked.headers['Retry-After'])).toBe(900);
 		expect(record).not.toBeNull();
 	});
 

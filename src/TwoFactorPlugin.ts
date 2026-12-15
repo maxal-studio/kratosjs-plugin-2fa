@@ -199,7 +199,8 @@ export class TwoFactorPlugin extends Plugin {
         res,
         new TooManyRequestsError(t("2fa:error.too_many_attempts"), {
           code: "too_many_attempts",
-          retryAfter: 60,
+          // The block lasts until the 15-minute window of the first failure ends
+          retryAfter: this.manageAttempts.windowMs / 1000,
         }),
         undefined,
         LEGACY,

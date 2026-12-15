@@ -23,10 +23,12 @@ export function verifyToken(token: string, secret: string): boolean {
 /**
  * The TOTP time step `token` is valid for (`floor(now / step)` plus otplib's accepted
  * drift), or null when it doesn't match. Storing the last used step makes a code single-use.
+ * The clock is read once: the match and the step number use the same `now`, so a check
+ * that straddles a step boundary can't number a code with the step before its own.
  */
 export function matchStep(token: string, secret: string, now = Date.now()): number | null {
 	try {
-		const delta = authenticator.checkDelta(token, secret);
+		const delta = authenticator.clone({ epoch: now }).checkDelta(token, secret);
 		if (delta === null) return null;
 		return Math.floor(now / 1000 / authenticator.allOptions().step) + delta;
 	} catch {
