@@ -10,6 +10,7 @@ import {
   HttpError,
   TooManyRequestsError,
   sendError,
+  getLogger,
   t,
 } from "@maxal_studio/kratosjs";
 
@@ -23,6 +24,13 @@ import {
 } from "./entities/UserTwoFactor";
 import { Migration20260101000000CreateUserTwoFactor } from "./migrations/sql/Migration20260101000000CreateUserTwoFactor";
 import { Migration20261215000000AddLastUsedStep } from "./migrations/sql/Migration20261215000000AddLastUsedStep";
+import { Migration20261218000000AddRecoveryCodes } from "./migrations/sql/Migration20261218000000AddRecoveryCodes";
+import { decryptSecret, encryptSecret, toKey } from "./secretBox";
+import {
+  generateRecoveryCodes,
+  hashRecoveryCode,
+  looksLikeRecoveryCode,
+} from "./recoveryCodes";
 import {
   generateSecret,
   matchStep,
@@ -39,12 +47,32 @@ function fail(res: KratosReply, status: number, message: string, code: string): 
   sendError(res, new HttpError(status, message, { code }), undefined, LEGACY);
 }
 
-/** The challenge type this plugin registers. Must match the client `authChallenges` key. */
+/** The sign-in code step. Must match the client `authChallenges` key. */
 export const TWO_FACTOR_CHALLENGE_TYPE = "2fa-totp";
+/** The sign-in enrolment step for users who must set up 2FA (`required`). */
+export const TWO_FACTOR_ENROLL_CHALLENGE_TYPE = "2fa-enroll";
 
 export interface TwoFactorPluginOptions {
   /** Issuer label shown in the authenticator app. Defaults to 'KratosJs'. */
   issuer?: string;
+  /**
+   * The key that encrypts TOTP secrets at rest (AES-256-GCM): 32 bytes, or a string of at
+   * least 32 characters. Defaults to `panel.deriveKey('2fa-secrets')`, which changes when
+   * the JWT secret changes: set your own key if you may rotate the JWT secret.
+   */
+  encryptionKey?: string | Buffer;
+  /**
+   * Keys secrets may still be encrypted with, after a key change. A secret opened with one
+   * is re-encrypted with `encryptionKey` the next time it is used.
+   */
+  previousEncryptionKeys?: Array<string | Buffer>;
+  /**
+   * Users who must use 2FA. `true`: everyone; a function decides per user. A user who must
+   * and hasn't set it up does so at sign-in (the `2fa-enroll` step). Default `false`.
+   */
+  required?: boolean | ((user: AuthUser) => boolean | Promise<boolean>);
+  /** How many one-time recovery codes a user gets. Default 10. */
+  recoveryCodes?: number;
 }
 
 /**
@@ -88,6 +116,7 @@ export class TwoFactorPlugin extends Plugin {
       panel.registerMigrations([
         Migration20260101000000CreateUserTwoFactor,
         Migration20261215000000AddLastUsedStep,
+        Migration20261218000000AddRecoveryCodes,
       ]);
     }
 
@@ -111,10 +140,54 @@ export class TwoFactorPlugin extends Plugin {
         if (typeof code !== "string") {
           return false;
         }
-        return this.useCode(ctx.getEm(), record, code);
+        return this.useCode(ctx.getEm(), record, code, { recovery: true });
       },
       // Nothing sensitive is sent to the client — the secret never leaves the server here.
       getChallengeData: () => ({}),
+    });
+
+    // Required 2FA: a user who must use it and hasn't set it up does so before signing in.
+    // The step comes after the password, so it shows the new secret (and the recovery
+    // codes) only to someone who just proved the password — what the settings page does.
+    panel.registerAuthChallenge({
+      type: TWO_FACTOR_ENROLL_CHALLENGE_TYPE,
+      isRequired: async (user: AuthUser, ctx: AuthHookContext) => {
+        if (!(await this.isRequiredFor(user))) return false;
+        const record = await this.findRecord(ctx.getEm(), user.id);
+        return !record || record.enabled !== true;
+      },
+      getChallengeData: async (user: AuthUser, ctx: AuthHookContext) => {
+        const em = ctx.getEm();
+        const record = await this.findRecord(em, user.id);
+        if (record?.enabled) return {};
+        const secret = generateSecret();
+        const recovery = this.newRecoveryCodes();
+        await this.savePending(em, user.id, record, secret, recovery.stored);
+        const otpauthUrl = buildOtpAuthUrl(user.email, this.issuer, secret);
+        return {
+          secret,
+          otpauthUrl,
+          qrDataUrl: await buildQrDataUrl(otpauthUrl),
+          recoveryCodes: recovery.codes,
+        };
+      },
+      verify: async (user: AuthUser, payload: unknown, ctx: AuthHookContext) => {
+        const em = ctx.getEm();
+        const record = await this.findRecord(em, user.id);
+        // Only a pending setup: an active secret is never confirmed (or replaced) here
+        if (!record || record.enabled) return false;
+        const code = (payload as { code?: unknown } | null)?.code;
+        if (typeof code !== "string") return false;
+        if (!(await this.useCode(em, record, code, { recovery: false }))) return false;
+        const enabled = await em.nativeUpdate(
+          this.entity,
+          { id: record.id, enabled: false } as any,
+          { enabled: true } as any,
+        );
+        if (enabled !== 1) return false;
+        record.enabled = true;
+        return true;
+      },
     });
 
     // Self-service settings page (navigation group "Security") + its custom block.
@@ -138,6 +211,135 @@ export class TwoFactorPlugin extends Plugin {
     panel.route("post", "/auth/2fa/disable", adminRoute(panel), (req, res) =>
       this.handleDisable(req, res),
     );
+    panel.route(
+      "post",
+      "/auth/2fa/recovery-codes",
+      adminRoute(panel),
+      (req, res) => this.handleRecoveryCodes(req, res),
+    );
+  }
+
+  /**
+   * Turn a user's 2FA off (delete the secret and recovery codes), for support when a user
+   * has lost both the authenticator and the recovery codes. Call it from your own
+   * admin action or script after checking who asks. True when there was 2FA to remove.
+   */
+  async reset(userId: string | number, em: EntityManager = this.panel.getEm()): Promise<boolean> {
+    const removed = await em.nativeDelete(this.entity, { userId: String(userId) } as any);
+    return removed > 0;
+  }
+
+  private async isRequiredFor(user: AuthUser): Promise<boolean> {
+    const required = this.options.required;
+    if (typeof required === "function") return (await required(user)) === true;
+    return required === true;
+  }
+
+  private keyCache?: Buffer[];
+
+  /** The current key first, then the previous ones. Resolved on first use. */
+  private get keys(): Buffer[] {
+    if (!this.keyCache) {
+      const current = this.options.encryptionKey
+        ? toKey(this.options.encryptionKey)
+        : this.panel.deriveKey("2fa-secrets");
+      if (!Buffer.isBuffer(current) || current.length !== 32) {
+        throw new Error(
+          "[kratosjs-plugin-2fa] No key to encrypt 2FA secrets: pass `encryptionKey` or configure panel.auth({ jwt: { secret } }).",
+        );
+      }
+      this.keyCache = [current, ...(this.options.previousEncryptionKeys ?? []).map(toKey)];
+    }
+    return this.keyCache;
+  }
+
+  private seal(userId: string | number, secret: string): string {
+    return encryptSecret(this.keys[0], String(userId), secret);
+  }
+
+  /**
+   * The record's TOTP secret in the clear. A plaintext secret (saved before 4.0) or one
+   * under a previous key is saved again under the current key. Null when no key opens it.
+   */
+  private async openSecret(em: EntityManager, record: IUserTwoFactor): Promise<string | null> {
+    const opened = decryptSecret(this.keys, String(record.userId), record.secret);
+    if (!opened) {
+      getLogger().warn("[kratosjs-plugin-2fa] A 2FA secret could not be decrypted (wrong encryptionKey?)", {
+        userId: String(record.userId),
+      });
+      return null;
+    }
+    if (opened.rewrap) {
+      const sealed = this.seal(record.userId, opened.secret);
+      await em.nativeUpdate(this.entity, { id: record.id, secret: record.secret } as any, { secret: sealed } as any);
+      record.secret = sealed;
+    }
+    return opened.secret;
+  }
+
+  private get recoveryCodeCount(): number {
+    const count = this.options.recoveryCodes ?? 10;
+    return Number.isInteger(count) && count > 0 ? count : 10;
+  }
+
+  private newRecoveryCodes(): { codes: string[]; stored: string } {
+    const codes = generateRecoveryCodes(this.recoveryCodeCount);
+    return { codes, stored: JSON.stringify(codes.map(hashRecoveryCode)) };
+  }
+
+  private recoveryHashes(record: IUserTwoFactor): string[] {
+    try {
+      const hashes = JSON.parse(record.recoveryCodes ?? "[]");
+      return Array.isArray(hashes) ? hashes.filter((h) => typeof h === "string") : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Use a recovery code once: it is removed with one conditional update (on the list as it
+   * was read), so two requests with the same code can't both pass.
+   */
+  private async useRecoveryCode(em: EntityManager, record: IUserTwoFactor, code: string): Promise<boolean> {
+    const hashes = this.recoveryHashes(record);
+    const hash = hashRecoveryCode(code);
+    if (!hashes.includes(hash)) return false;
+    const next = JSON.stringify(hashes.filter((h) => h !== hash));
+    const claimed = await em.nativeUpdate(
+      this.entity,
+      { id: record.id, recoveryCodes: record.recoveryCodes } as any,
+      { recoveryCodes: next } as any,
+    );
+    if (claimed !== 1) return false;
+    record.recoveryCodes = next;
+    return true;
+  }
+
+  /** Save a pending (not yet confirmed) setup: a new secret and recovery codes. */
+  private async savePending(
+    em: EntityManager,
+    userId: string | number,
+    record: IUserTwoFactor | null,
+    secret: string,
+    recoveryCodes: string | null,
+  ): Promise<IUserTwoFactor> {
+    const sealed = this.seal(userId, secret);
+    if (record) {
+      record.secret = sealed;
+      record.enabled = false;
+      record.lastUsedStep = null;
+      record.recoveryCodes = recoveryCodes;
+    } else {
+      record = em.create(this.entity, {
+        userId: String(userId),
+        secret: sealed,
+        enabled: false,
+        recoveryCodes,
+      } as IUserTwoFactor);
+      em.persist(record);
+    }
+    await em.flush();
+    return record;
   }
 
   /**
@@ -153,7 +355,12 @@ export class TwoFactorPlugin extends Plugin {
       return;
     }
     const record = await this.findRecord(this.panel.getEm(), user.id);
-    res.json({ enabled: !!record && record.enabled === true });
+    const enabled = !!record && record.enabled === true;
+    res.json({
+      enabled,
+      required: await this.isRequiredFor(user),
+      ...(enabled ? { recoveryCodesLeft: this.recoveryHashes(record!).length } : {}),
+    });
   }
 
   /**
@@ -165,8 +372,14 @@ export class TwoFactorPlugin extends Plugin {
     em: EntityManager,
     record: IUserTwoFactor,
     code: string,
+    { recovery }: { recovery: boolean },
   ): Promise<boolean> {
-    const step = matchStep(code, record.secret);
+    if (looksLikeRecoveryCode(code)) {
+      return recovery && record.enabled === true && this.useRecoveryCode(em, record, code);
+    }
+    const secret = await this.openSecret(em, record);
+    if (secret === null) return false;
+    const step = matchStep(code.trim(), secret);
     if (step === null) return false;
     const claimed = await em.nativeUpdate(
       this.entity,
@@ -191,6 +404,7 @@ export class TwoFactorPlugin extends Plugin {
     record: IUserTwoFactor,
     code: string,
     res: KratosReply,
+    recovery: boolean,
   ): Promise<boolean> {
     const attempt = crypto.randomUUID();
     const userKey = `2fa-manage:${userId}`;
@@ -207,7 +421,7 @@ export class TwoFactorPlugin extends Plugin {
       );
       return false;
     }
-    if (!(await this.useCode(em, record, code))) {
+    if (!(await this.useCode(em, record, code, { recovery }))) {
       fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
       return false;
     }
@@ -247,26 +461,16 @@ export class TwoFactorPlugin extends Plugin {
     }
 
     const em = this.panel.getEm();
-    let record = await this.findRecord(em, user.id);
+    const record = await this.findRecord(em, user.id);
     if (record?.enabled) {
       fail(res, 409, t("2fa:error.already_enabled"), "already_enabled");
       return;
     }
 
+    // A setup that was never confirmed has its secret replaced. Recovery codes are made
+    // when the setup is confirmed.
     const secret = generateSecret();
-    if (record) {
-      // A setup that was never confirmed: replace its secret.
-      record.secret = secret;
-      record.enabled = false;
-    } else {
-      record = em.create(this.entity, {
-        userId: String(user.id),
-        secret,
-        enabled: false,
-      } as IUserTwoFactor);
-      em.persist(record);
-    }
-    await em.flush();
+    await this.savePending(em, user.id, record, secret, null);
 
     const otpauthUrl = buildOtpAuthUrl(user.email, this.issuer, secret);
     const qrDataUrl = await buildQrDataUrl(otpauthUrl);
@@ -301,13 +505,21 @@ export class TwoFactorPlugin extends Plugin {
       return;
     }
 
-    if (!(await this.checkManageCode(em, String(user.id), record, code, res))) {
+    if (record.enabled) {
+      fail(res, 409, t("2fa:error.already_enabled"), "already_enabled");
+      return;
+    }
+    // Enabling proves the authenticator works: a TOTP code, never a recovery code
+    if (!(await this.checkManageCode(em, String(user.id), record, code, res, false))) {
       return;
     }
 
+    const recovery = this.newRecoveryCodes();
     record.enabled = true;
+    record.recoveryCodes = recovery.stored;
     await em.flush();
-    res.json({ enabled: true });
+    // The codes are shown this once: only their hashes are stored
+    res.json({ enabled: true, recoveryCodes: recovery.codes });
   }
 
   /**
@@ -336,12 +548,43 @@ export class TwoFactorPlugin extends Plugin {
       fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
       return;
     }
-    if (!(await this.checkManageCode(em, String(user.id), record, code, res))) {
+    // A recovery code works too: the way back for a user whose authenticator is lost
+    if (!(await this.checkManageCode(em, String(user.id), record, code, res, true))) {
       return;
     }
 
     em.remove(record);
     await em.flush();
     res.json({ disabled: true });
+  }
+
+  /**
+   * POST /auth/2fa/recovery-codes — replace the recovery codes (the old ones stop working).
+   * Needs a current TOTP code.
+   */
+  private async handleRecoveryCodes(req: KratosRequest, res: KratosReply): Promise<void> {
+    const user = req.authUser;
+    if (!user) {
+      fail(res, 401, t("2fa:error.auth_required"), "auth_required");
+      return;
+    }
+    const code = (req.body as { code?: unknown })?.code;
+    if (typeof code !== "string") {
+      fail(res, 400, t("2fa:error.code_required"), "code_required");
+      return;
+    }
+    const em = this.panel.getEm();
+    const record = await this.findRecord(em, user.id);
+    if (!record || !record.enabled) {
+      fail(res, 400, t("2fa:error.not_enabled"), "not_enabled");
+      return;
+    }
+    if (!(await this.checkManageCode(em, String(user.id), record, code, res, false))) {
+      return;
+    }
+    const recovery = this.newRecoveryCodes();
+    record.recoveryCodes = recovery.stored;
+    await em.flush();
+    res.json({ recoveryCodes: recovery.codes });
   }
 }

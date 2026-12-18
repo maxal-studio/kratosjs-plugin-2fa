@@ -7,13 +7,18 @@ import { describe, expect, it } from 'vitest';
 import { createUserTwoFactorEntity } from '../../entities/UserTwoFactor';
 import { Migration20260101000000CreateUserTwoFactor } from './Migration20260101000000CreateUserTwoFactor';
 import { Migration20261215000000AddLastUsedStep } from './Migration20261215000000AddLastUsedStep';
+import { Migration20261218000000AddRecoveryCodes } from './Migration20261218000000AddRecoveryCodes';
 
 /**
  * The plugin's migrations on every SQL database it supports: up, a row written and read
  * back through the plugin's entity (the table matches it), then down. SQLite always runs;
  * set TEST_POSTGRES_URL / TEST_MYSQL_URL to run PostgreSQL and MySQL too.
  */
-const migrations = [Migration20260101000000CreateUserTwoFactor, Migration20261215000000AddLastUsedStep];
+const migrations = [
+	Migration20260101000000CreateUserTwoFactor,
+	Migration20261215000000AddLastUsedStep,
+	Migration20261218000000AddRecoveryCodes,
+];
 
 const databases = [
 	{ name: 'sqlite', options: { driver: SqliteDriver, dbName: ':memory:' } },
@@ -42,10 +47,11 @@ describe.each(databases)('migrations on $name', ({ options }) => {
 		try {
 			await orm.migrator.up();
 			const em = orm.em.fork();
-			em.create(Entity as any, { userId: 'user-1', secret: 'S'.repeat(40), enabled: true, lastUsedStep: 12345 });
+			em.create(Entity as any, { userId: 'user-1', secret: 'enc1:' + 'S'.repeat(120), enabled: true, lastUsedStep: 12345, recoveryCodes: JSON.stringify(['a'.repeat(64), 'b'.repeat(64)]) });
 			await em.flush();
 			const [row] = await orm.em.fork().find(Entity as any, {});
 			expect(row).toMatchObject({ userId: 'user-1', enabled: true, lastUsedStep: 12345 });
+			expect(JSON.parse((row as any).recoveryCodes)).toHaveLength(2);
 			await orm.migrator.down({ to: 0 });
 			await expect(orm.em.fork().find(Entity as any, {})).rejects.toThrow();
 		} finally {

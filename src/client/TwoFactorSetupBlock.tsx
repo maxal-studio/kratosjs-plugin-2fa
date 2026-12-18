@@ -13,6 +13,7 @@ import {
 	translate,
 	type CustomBlockComponentProps,
 } from '@maxal_studio/kratosjs-react';
+import { RecoveryCodesList } from './RecoveryCodesList';
 
 interface SetupData {
 	secret: string;
@@ -37,6 +38,9 @@ async function postJson(url: string, apiBaseUrl: string, body: unknown) {
 	return data;
 }
 
+/** A 6-digit code, or a recovery code (16 characters without dashes). */
+const isCompleteCode = (value: string) => /^\d{6}$/.test(value) || value.replace(/[\s-]/g, '').length === 16;
+
 /**
  * Self-service 2FA settings block. Lets the signed-in user enroll (scan a QR + confirm a
  * code), see that 2FA is active, and disable it (with a current code). Calls the plugin's
@@ -49,6 +53,11 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 
 	const [loading, setLoading] = useState(true);
 	const [enabled, setEnabled] = useState(false);
+	const [required, setRequired] = useState(false);
+	const [codesLeft, setCodesLeft] = useState<number | null>(null);
+	// Recovery codes just made (enable or regenerate): shown this once
+	const [newCodes, setNewCodes] = useState<string[] | null>(null);
+	const [regenerating, setRegenerating] = useState(false);
 	const [setup, setSetup] = useState<SetupData | null>(null);
 	const [code, setCode] = useState('');
 	const [error, setError] = useState<string | null>(null);
@@ -60,7 +69,11 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 			try {
 				const res = await authenticatedFetch(`${base}/auth/2fa/status`, {}, base);
 				const data = await res.json();
-				if (!cancelled) setEnabled(!!data.enabled);
+				if (!cancelled) {
+					setEnabled(!!data.enabled);
+					setRequired(!!data.required);
+					setCodesLeft(typeof data.recoveryCodesLeft === 'number' ? data.recoveryCodesLeft : null);
+				}
 			} catch {
 				if (!cancelled) setError(t('2fa:setup.status_failed'));
 			} finally {
@@ -94,10 +107,13 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 		setBusy(true);
 		setError(null);
 		try {
-			await postJson(`${base}/auth/2fa/enable`, base, { code: code.trim() });
+			const data = await postJson(`${base}/auth/2fa/enable`, base, { code: code.trim() });
 			setEnabled(true);
 			setSetup(null);
 			setCode('');
+			const codes = Array.isArray(data.recoveryCodes) ? (data.recoveryCodes as string[]) : null;
+			setNewCodes(codes);
+			setCodesLeft(codes ? codes.length : null);
 			toast.success(t('2fa:setup.enabled_toast'));
 		} catch (err: any) {
 			setError(err.message);
@@ -114,6 +130,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 			await postJson(`${base}/auth/2fa/disable`, base, { code: code.trim() });
 			setEnabled(false);
 			setCode('');
+			setNewCodes(null);
+			setCodesLeft(null);
 			toast.success(t('2fa:setup.disabled_toast'));
 		} catch (err: any) {
 			setError(err.message);
@@ -121,6 +139,28 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 			setBusy(false);
 		}
 	};
+
+	const regenerate = async (e: React.FormEvent) => {
+		e.preventDefault();
+		setBusy(true);
+		setError(null);
+		try {
+			const data = await postJson(`${base}/auth/2fa/recovery-codes`, base, { code: code.trim() });
+			const codes = data.recoveryCodes as string[];
+			setNewCodes(codes);
+			setCodesLeft(codes.length);
+			setRegenerating(false);
+			setCode('');
+			toast.success(t('2fa:recovery.regenerated_toast'));
+		} catch (err: any) {
+			setError(err.message);
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	// The disable field takes a recovery code too, so it keeps letters and dashes
+	const onAnyCodeChange = (e: React.ChangeEvent<HTMLInputElement>) => setCode(e.target.value.slice(0, 24));
 
 	if (loading) {
 		return (
@@ -145,30 +185,97 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 
 				{error && <ErrorAlert message={error} className="mb-4" onDismiss={() => setError(null)} />}
 
-				{/* Enabled state — offer to disable */}
-				{enabled && !setup && (
-					<form onSubmit={disable} className="space-y-4">
+				{/* Recovery codes just made: shown this once */}
+				{enabled && newCodes && (
+					<div className="mb-4 space-y-3">
+						<RecoveryCodesList codes={newCodes} />
+						<Button type="button" variant="outline" size="sm" onClick={() => setNewCodes(null)}>
+							{t('2fa:recovery.saved_button')}
+						</Button>
+					</div>
+				)}
+
+				{/* Enabled state — recovery codes, and disable */}
+				{enabled && !setup && !newCodes && (
+					<div className="space-y-6">
 						<div className="flex items-center gap-2 rounded-lg border border-success/30 bg-success/10 px-4 py-3">
 							<Icon name="CircleCheck" className="h-5 w-5 text-success" />
 							<span className="text-sm font-medium text-fg">{t('2fa:setup.active')}</span>
 						</div>
-						<div className="space-y-2">
-							<Label htmlFor="disable-code" required>
-								{t('2fa:setup.disable_label')}
-							</Label>
-							<Input
-								id="disable-code"
-								inputMode="numeric"
-								autoComplete="one-time-code"
-								placeholder="123456"
-								value={code}
-								onChange={onCodeChange}
-							/>
+
+						<div className="space-y-3">
+							<p className="text-sm text-fg-secondary">
+								{codesLeft === null
+									? t('2fa:recovery.none')
+									: t('2fa:recovery.left', { count: codesLeft })}
+							</p>
+							{regenerating ? (
+								<form onSubmit={regenerate} className="space-y-3">
+									<Label htmlFor="regenerate-code" required>
+										{t('2fa:recovery.regenerate_label')}
+									</Label>
+									<Input
+										id="regenerate-code"
+										inputMode="numeric"
+										autoComplete="one-time-code"
+										placeholder="123456"
+										autoFocus
+										value={code}
+										onChange={onCodeChange}
+									/>
+									<div className="flex gap-2">
+										<Button type="submit" loading={busy} disabled={code.length < 6}>
+											{t('2fa:recovery.regenerate_button')}
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											onClick={() => {
+												setRegenerating(false);
+												setCode('');
+											}}>
+											{t('2fa:setup.cancel')}
+										</Button>
+									</div>
+								</form>
+							) : (
+								<Button
+									type="button"
+									variant="secondary"
+									size="sm"
+									onClick={() => {
+										setRegenerating(true);
+										setCode('');
+										setError(null);
+									}}>
+									{t('2fa:recovery.regenerate_start')}
+								</Button>
+							)}
 						</div>
-						<Button type="submit" variant="danger" loading={busy} disabled={code.length < 6}>
-							{t('2fa:setup.disable_button')}
-						</Button>
-					</form>
+
+						{!regenerating && (
+							<form onSubmit={disable} className="space-y-4 border-t border-border pt-6">
+								<div className="space-y-2">
+									<Label htmlFor="disable-code" required>
+										{t('2fa:setup.disable_label')}
+									</Label>
+									<Input
+										id="disable-code"
+										autoComplete="one-time-code"
+										autoCapitalize="none"
+										spellCheck={false}
+										placeholder="123456"
+										value={code}
+										onChange={onAnyCodeChange}
+									/>
+									{required && <p className="text-xs text-fg-muted">{t('2fa:setup.required_note')}</p>}
+								</div>
+								<Button type="submit" variant="danger" loading={busy} disabled={!isCompleteCode(code.trim())}>
+									{t('2fa:setup.disable_button')}
+								</Button>
+							</form>
+						)}
+					</div>
 				)}
 
 				{/* Setup in progress — show QR + confirm code */}

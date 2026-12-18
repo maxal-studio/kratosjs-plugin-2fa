@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import crypto from 'crypto';
 import { TwoFactorPlugin } from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 
 // Replacing an active secret turns 2FA off: a signed-in session alone (a stolen token,
 // an unlocked laptop) must not be able to swap in its own authenticator.
 
+const KEY = crypto.randomBytes(32);
 const USER = { id: 'b1f8c7a2-0000-4000-8000-000000000001', email: 'ada@example.com' };
 let record: any;
 let routes: Record<string, (req: any, res: any) => Promise<void>>;
@@ -44,9 +46,10 @@ function fakePanel() {
 		{
 			getDriverKind: () => 'sql',
 			getEm: () => em,
+			deriveKey: () => KEY,
 			getBasePath: () => '/kratosjs/api',
 			registerAuthChallenge: (provider: any) => {
-				challenge = provider;
+				if (provider.type === '2fa-totp') challenge = provider;
 			},
 			route: (method: string, path: string, ...rest: any[]) => {
 				routes[`${method} ${path}`] = rest[rest.length - 1];
@@ -86,7 +89,7 @@ describe('2FA setup', () => {
 		expect(record).toMatchObject({ userId: USER.id, enabled: false });
 
 		const enable = await call('post /auth/2fa/enable', { code: generateToken(setup.body.secret) });
-		expect(enable.body).toEqual({ enabled: true });
+		expect(enable.body).toMatchObject({ enabled: true });
 		expect(record.enabled).toBe(true);
 	});
 
@@ -138,7 +141,7 @@ describe('codes are single-use and attempts are limited', () => {
 		const setup = await call('post /auth/2fa/setup');
 		record.id = 1;
 		const code = generateToken(setup.body.secret);
-		expect((await call('post /auth/2fa/enable', { code })).body).toEqual({ enabled: true });
+		expect((await call('post /auth/2fa/enable', { code })).body).toMatchObject({ enabled: true });
 		expect((await call('post /auth/2fa/disable', { code })).statusCode).toBe(400);
 
 		vi.setSystemTime(new Date('2026-12-15T10:00:35Z'));

@@ -4,6 +4,22 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### Added
+
+- **Recovery codes.** Enabling 2FA gives 10 one-time recovery codes (`recoveryCodes` option),
+  shown once with Copy and Download. A recovery code works in place of a 6-digit code at
+  sign-in and to turn 2FA off. The settings page shows how many are left and replaces them
+  with a current code (`POST /auth/2fa/recovery-codes`). `POST /auth/2fa/enable` answers
+  `{ enabled: true, recoveryCodes }`; `GET /auth/2fa/status` adds `required` and
+  `recoveryCodesLeft`.
+- **`required`** (`true` or `(user) => boolean`): users who must use 2FA set it up at sign-in,
+  after the password, in a new `2fa-enroll` step (QR code, recovery codes, confirm code).
+- **`encryptionKey` / `previousEncryptionKeys`**: TOTP secrets are encrypted at rest (see
+  Security).
+- `plugin.reset(userId)` turns a user's 2FA off, for support when both the authenticator and
+  the recovery codes are lost.
+- The migrations are exported from the package, for apps that list their migrations by hand.
+
 ### Fixed
 
 - The migrations run on PostgreSQL and SQLite as well as MySQL and MariaDB (they used MySQL-only
@@ -20,11 +36,22 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^4.0.0` together with this plugin.
-- Run migrations: `Migration20261215000000AddLastUsedStep` adds the `last_used_step` column.
+- Run migrations: `Migration20261215000000AddLastUsedStep` adds the `last_used_step` column and
+  `Migration20261218000000AddRecoveryCodes` the `recovery_codes` column. Apps that list their
+  migrations by hand import both from the package.
+- Set `encryptionKey` (32+ characters, from an environment variable). Without it the key is
+  derived from the JWT secret, and a later change of the JWT secret makes the stored secrets
+  unreadable. Existing secrets are encrypted the next time each user signs in; keep the key
+  (and the JWT secret, if you use the default) unchanged from then on.
+- Users who enabled 2FA before 4.0 have no recovery codes: they create them on the settings
+  page (Generate new recovery codes).
 - Codes are single-use across sign-in, enable and disable. A user who enables 2FA and signs in (or disables it) within the same 30-second step is refused with the code that enabled it: they wait for the next code. Scripts and tests that enable 2FA and sign in right away must wait for the next step.
 
 ### Security
 
+- TOTP secrets are encrypted at rest with AES-256-GCM, bound to the user id. Before, they were
+  stored as plain text, so a database dump or backup gave every user's second factor.
+- `POST /auth/2fa/enable` answers `409` while 2FA is on (it can't be used to mint recovery codes).
 - `POST /auth/2fa/setup` answers `409` while 2FA is on. Before, it replaced the active secret and turned 2FA off, so a signed-in session alone (a stolen token, an unlocked laptop) could swap in its own authenticator. Turn 2FA off with a current code, then set it up again.
 - Failed codes at sign-in now count against KratosJs's `panel.auth({ challengeAttempts })` limits: by default 5 wrong codes per challenge token (then the user signs in with the password again) and 10 per user in 15 minutes.
 - A code is accepted once: the time step of the last accepted code is stored (`last_used_step`) and claimed with a conditional update, so a code seen over a shoulder or sent twice can't be reused at sign-in, enable or disable. The clock is read once per check, so a check that straddles a 30-second step boundary can't let one code through twice.
