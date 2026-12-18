@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
-import { TwoFactorPlugin, TWO_FACTOR_CHALLENGE_TYPE, TWO_FACTOR_ENROLL_CHALLENGE_TYPE } from './TwoFactorPlugin';
+import {
+	TwoFactorPlugin,
+	TWO_FACTOR_CHALLENGE_TYPE,
+	TWO_FACTOR_ENROLL_CHALLENGE_TYPE,
+	TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE,
+} from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 import { encryptSecret } from './secretBox';
 
@@ -179,6 +184,29 @@ describe('recovery codes', () => {
 		expect((await call('get /auth/2fa/status')).body.recoveryCodesLeft).toBe(8);
 	});
 
+	it('reports 0 codes left once every code is used', async () => {
+		new TwoFactorPlugin({ recoveryCodes: 1 }).register(fakePanel());
+		const { codes } = await enroll();
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: codes[0] }, ctx)).toBe(true);
+		expect((await call('get /auth/2fa/status')).body).toMatchObject({ enabled: true, recoveryCodesLeft: 0 });
+	});
+
+	it('accepts a code typed with look-alikes (O for 0, I or L for 1)', async () => {
+		const { codes } = await enroll();
+		const typed = codes[2].replace(/0/g, 'O').replace(/1/g, 'l').toUpperCase();
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: typed }, ctx)).toBe(true);
+	});
+
+	it('says how long to wait after too many wrong codes on the settings page', async () => {
+		await enroll();
+		let last: any;
+		for (let i = 0; i < 6; i++) last = await call('post /auth/2fa/recovery-codes', { code: '000000' });
+		expect(last.statusCode).toBe(429);
+		expect(last.body.code).toBe('too_many_attempts');
+		// The block lasts until 15 minutes after the first failure (the message says how long)
+		expect(Number(last.headers['Retry-After'])).toBeGreaterThan(800);
+	});
+
 	it('refuses an unknown recovery code', async () => {
 		await enroll();
 		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: 'aaaa-bbbb-cccc-dddd' }, ctx)).toBe(
@@ -226,12 +254,15 @@ describe('required enrolment', () => {
 		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].isRequired(USER, ctx)).toBe(false);
 	});
 
-	it('makes a user without 2FA set it up at sign-in, then asks for codes as usual', async () => {
+	it('makes a user without 2FA set it up at sign-in, then shows the recovery codes, then asks for codes as usual', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		vi.setSystemTime(new Date('2026-12-18T10:00:05Z'));
 		new TwoFactorPlugin({ required: true }).register(fakePanel());
 		const enrollStep = challenges[TWO_FACTOR_ENROLL_CHALLENGE_TYPE];
+		const codesStep = challenges[TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE];
 		expect(await enrollStep.isRequired(USER, ctx)).toBe(true);
+		// Decided at sign-in, with the set-up step: the codes come right after it
+		expect(await codesStep.isRequired(USER, ctx)).toBe(true);
 		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].isRequired(USER, ctx)).toBe(false);
 
 		const data = await enrollStep.getChallengeData(USER, ctx);
@@ -240,20 +271,72 @@ describe('required enrolment', () => {
 			otpauthUrl: expect.stringContaining('otpauth://'),
 			qrDataUrl: expect.stringContaining('data:image/png'),
 		});
-		expect(data.recoveryCodes).toHaveLength(10);
+		// No recovery codes before the set-up is confirmed
+		expect(data.recoveryCodes).toBeUndefined();
 		expect(record.enabled).toBe(false);
 		expect(record.secret).not.toContain(data.secret);
 
 		expect(await enrollStep.verify(USER, { code: '000000' }, ctx)).toBe(false);
 		expect(await enrollStep.verify(USER, { code: generateToken(data.secret) }, ctx)).toBe(true);
 		expect(record.enabled).toBe(true);
-		// The recovery codes shown during enrolment work
-		vi.setSystemTime(new Date('2026-12-18T10:00:35Z'));
-		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: data.recoveryCodes[0] }, ctx)).toBe(true);
 
-		// Next sign-in: the usual code step, no enrolment
+		// The next step shows the codes; they are kept encrypted until the user saves them
+		const shown = await codesStep.getChallengeData(USER, ctx);
+		expect(shown.recoveryCodes).toHaveLength(10);
+		for (const code of shown.recoveryCodes) {
+			expect(String(record.pendingRecoveryCodes)).not.toContain(code);
+			expect(String(record.recoveryCodes)).not.toContain(code.replace(/-/g, ''));
+		}
+		expect(await codesStep.verify(USER, {}, ctx)).toBe(false);
+		expect(await codesStep.verify(USER, { acknowledged: 'yes' }, ctx)).toBe(false);
+		expect(await codesStep.verify(USER, { acknowledged: true }, ctx)).toBe(true);
+		expect(record.pendingRecoveryCodes).toBeNull();
+
+		// The codes shown work
+		vi.setSystemTime(new Date('2026-12-18T10:00:35Z'));
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: shown.recoveryCodes[0] }, ctx)).toBe(true);
+
+		// Next sign-in: the usual code step, nothing else
 		expect(await enrollStep.isRequired(USER, ctx)).toBe(false);
+		expect(await codesStep.isRequired(USER, ctx)).toBe(false);
 		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].isRequired(USER, ctx)).toBe(true);
+	});
+
+	it('gives the set-up steps 30 minutes, and the code step the default', () => {
+		new TwoFactorPlugin({ required: true }).register(fakePanel());
+		expect(challenges[TWO_FACTOR_ENROLL_CHALLENGE_TYPE].ttlSeconds).toBe(1800);
+		expect(challenges[TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE].ttlSeconds).toBe(1800);
+		expect(challenges[TWO_FACTOR_CHALLENGE_TYPE].ttlSeconds).toBeUndefined();
+	});
+
+	it('shows the same codes at the next sign-in when the user left before saving them', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-18T10:00:05Z'));
+		new TwoFactorPlugin({ required: true }).register(fakePanel());
+		const data = await challenges[TWO_FACTOR_ENROLL_CHALLENGE_TYPE].getChallengeData(USER, ctx);
+		await challenges[TWO_FACTOR_ENROLL_CHALLENGE_TYPE].verify(USER, { code: generateToken(data.secret) }, ctx);
+		const codesStep = challenges[TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE];
+		const first = await codesStep.getChallengeData(USER, ctx);
+		// Left here. Next sign-in: the code step, then the same codes again
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].isRequired(USER, ctx)).toBe(true);
+		expect(await codesStep.isRequired(USER, ctx)).toBe(true);
+		expect((await codesStep.getChallengeData(USER, ctx)).recoveryCodes).toEqual(first.recoveryCodes);
+	});
+
+	it('does not ask for the codes step when nothing waits to be saved', async () => {
+		new TwoFactorPlugin().register(fakePanel());
+		await enroll();
+		expect(await challenges[TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE].isRequired(USER, ctx)).toBe(false);
+	});
+
+	it('shows the same secret again when the sign-in is restarted', async () => {
+		new TwoFactorPlugin({ required: true }).register(fakePanel());
+		const step = challenges[TWO_FACTOR_ENROLL_CHALLENGE_TYPE];
+		const first = await step.getChallengeData(USER, ctx);
+		const again = await step.getChallengeData(USER, ctx);
+		// The authenticator entry added the first time keeps working
+		expect(again.secret).toBe(first.secret);
+		expect(await step.verify(USER, { code: generateToken(first.secret) }, ctx)).toBe(true);
 	});
 
 	it('does not replace an active secret from the enrolment step', async () => {

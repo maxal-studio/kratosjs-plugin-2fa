@@ -21,6 +21,11 @@ export interface IUserTwoFactor {
 	lastUsedStep?: number | null;
 	/** JSON array of the SHA-256 hashes of the unused recovery codes. */
 	recoveryCodes?: string | null;
+	/**
+	 * Recovery codes made at sign-in enrolment, encrypted (`enc1:…`) until the user confirms
+	 * they saved them (the `2fa-recovery-codes` step). Null once saved.
+	 */
+	pendingRecoveryCodes?: string | null;
 	createdAt: Date;
 }
 
@@ -37,6 +42,7 @@ export function createUserTwoFactorEntity(driver: DriverKind): EntitySchema<IUse
 			enabled: { type: 'boolean', default: false },
 			lastUsedStep: { type: 'integer', nullable: true },
 			recoveryCodes: { type: 'text', nullable: true },
+			pendingRecoveryCodes: { type: 'text', nullable: true },
 			createdAt: { type: 'Date', onCreate: () => new Date() },
 		} as any,
 	});

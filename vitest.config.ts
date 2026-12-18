@@ -2,6 +2,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
 	test: {
-		include: ['src/**/*.test.ts'],
+		// Client tests (.tsx) pick jsdom with a `@vitest-environment jsdom` comment
+		include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
 	},
 });

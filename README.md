@@ -2,10 +2,10 @@
 
 Two-factor authentication (TOTP / Google Authenticator) for KratosJs panels.
 
-Adds a verification step to the login flow and a self-service **Security › 2 Factor Auth**
-settings page where each user enables, configures, or disables their own 2FA.
+Adds a verification step to the login flow and a self-service **Security › Two-factor
+authentication** settings page where each user turns their own 2FA on or off.
 
-![2 Factor Auth settings page](./images/panel.png)
+![Two-factor authentication settings page](./images/panel.png)
 
 ![2FA code prompt on login](./images/login.png)
 
@@ -54,7 +54,7 @@ import twoFactorClient from '@maxal_studio/kratosjs-plugin-2fa/client';
 mountAdminPanel({ plugins: [twoFactorClient] });
 ```
 
-That's it. A **2 Factor Auth** page appears under a **Security** group in the navigation, and
+That's it. A **Two-factor authentication** page appears under a **Security** group in the navigation, and
 the login screen prompts for a 6-digit code whenever a user has 2FA enabled.
 
 ## Options
@@ -77,16 +77,19 @@ new TwoFactorPlugin({
   time it is used.
 - **`required`** (default `false`): users who must use 2FA. `true` for everyone, or a function
   `(user) => boolean | Promise<boolean>`. A user who must and hasn't set it up does so at sign-in,
-  after the password: the login screen shows the QR code and the recovery codes and asks for a
-  code. It applies at sign-in: sessions that started before you turned it on last until they
-  expire.
+  after the password, in two steps of 30 minutes each: `2fa-enroll` (QR code, a link that opens
+  the authenticator app on the same phone, the key to type, then a code to confirm) and
+  `2fa-recovery-codes` (the recovery codes, until the user ticks that they saved them; a user
+  who leaves first sees the same codes at the next sign-in). It applies at sign-in: sessions
+  that started before you turned it on last until they expire.
 - **`recoveryCodes`** (default `10`): how many one-time recovery codes a user gets.
 
 ## Recovery codes
 
 When a user enables 2FA (on the settings page or in the required sign-in step), they get
-one-time recovery codes such as `abcd-efgh-ijkl-mnop`, shown once with Copy and Download
-buttons. Each code works once, in place of a 6-digit code at sign-in or to turn 2FA off (the
+one-time recovery codes such as `7k3m-x9qa-2hcd-vw4e`, shown once with Copy and Download
+buttons, after the set-up is confirmed. They use Crockford base32: no `i`, `l`, `o` or `u`,
+and an `O`, `I` or `L` typed by mistake is read as `0`, `1` or `1`. Each code works once, in place of a 6-digit code at sign-in or to turn 2FA off (the
 way back when the authenticator is lost). The settings page shows how many are left and
 replaces them, with a current code (the old ones stop working).
 
@@ -116,6 +119,14 @@ Errors use the panel's shape `{ message, code, requestId }`; `code` is one of
 `auth_required`, `code_required`, `run_setup`, `invalid_code`, `already_enabled`, `not_enabled`
 or `too_many_attempts`.
 
+Sign-in steps (answered at the panel's `POST /auth/challenge`):
+
+| Step                 | When                                            | Payload                  |
+| -------------------- | ----------------------------------------------- | ------------------------ |
+| `2fa-totp`           | 2FA is on                                       | `{ code }` (or recovery) |
+| `2fa-enroll`         | `required`, not set up (30 minutes)             | `{ code }`               |
+| `2fa-recovery-codes` | right after `2fa-enroll`, until saved (30 min.) | `{ acknowledged: true }` |
+
 ## Security
 
 - The code step uses KratosJs auth challenges, so failed codes count against
@@ -128,7 +139,8 @@ or `too_many_attempts`.
   is refused. Right after enabling 2FA, the code that enabled it is used up: signing in or
   disabling within the same 30-second step needs the next code.
 - Enable, disable and replacing the recovery codes allow 5 wrong codes per user in 15 minutes,
-  then answer `429` with `Retry-After: 900`.
+  then answer `429` with `Retry-After` (the seconds left of the block) and the wait in the
+  message.
 - While 2FA is on, `POST /auth/2fa/setup` answers `409`: a new secret can only be set up after
   turning 2FA off, so a stolen session cannot replace the user's authenticator.
 

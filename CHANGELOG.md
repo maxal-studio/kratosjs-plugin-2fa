@@ -17,7 +17,10 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
   `{ enabled: true, recoveryCodes }`; `GET /auth/2fa/status` adds `required` and
   `recoveryCodesLeft`.
 - **`required`** (`true` or `(user) => boolean`): users who must use 2FA set it up at sign-in,
-  after the password, in a new `2fa-enroll` step (QR code, recovery codes, confirm code).
+  after the password, in two new steps of 30 minutes each: `2fa-enroll` (QR code, an "open in
+  the authenticator app" link, the key, confirm with a code) and `2fa-recovery-codes` (the
+  recovery codes, made once the set-up works and kept encrypted until the user confirms they
+  saved them).
 - **`encryptionKey` / `previousEncryptionKeys`**: TOTP secrets are encrypted at rest (see
   Security).
 - `plugin.reset(userId)` turns a user's 2FA off, for support when both the authenticator and
@@ -34,14 +37,32 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 - The `/auth/2fa/*` routes answer errors in the panel's error shape: `{ message, code,
   requestId }` (`code_required`, `invalid_code`, `already_enabled`, `run_setup`,
   `auth_required`, `too_many_attempts`), through `panel.http({ formatError })`. `error` stays
-  as a copy of `message` for older clients. The 429 sends `Retry-After: 900`, the length of
-  the 15-minute window the block lasts at most.
+  as a copy of `message` for older clients. The 429 sends `Retry-After` with the seconds left
+  of the 15-minute block, and says the minutes in its message.
+
+### Accessibility and wording
+
+- Code fields accept a pasted code with spaces or dashes, explain an incomplete code at the field
+  instead of disabling the button, and link their hint and error (`aria-describedby`,
+  `aria-invalid`). A refused code moves the focus back to the field; switching to a recovery code
+  focuses the new field; each new step and settings section starts at its heading.
+- Copy shows and announces the result, says so when copying fails, and is hidden where the
+  browser can't copy. The key shows in groups of four, with Copy key.
+- Hints meet AA contrast, buttons are 40px high, and every class the client uses exists in the
+  panel stylesheet (a test checks it): `w-44`, `max-w-xl`, `list-decimal` and the
+  `/10` and `/30` colour classes had no CSS.
+- The settings page warns when 2 or fewer recovery codes are left, says how to turn 2FA off after
+  losing the phone, reports a failed status load, and says "You have no recovery codes left."
+- The page is **Security › Two-factor authentication** (was "2 Factor Auth" under "System"), and
+  the texts avoid jargon. The 429 says how long to wait.
 
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^4.0.0` together with this plugin.
+- The page moved from the **System** navigation group to **Security**.
 - Run migrations: `Migration20261215000000AddLastUsedStep` adds the `last_used_step` column and
-  `Migration20261218000000AddRecoveryCodes` the `recovery_codes` column. Apps that list their
+  `Migration20261218000000AddRecoveryCodes` the `recovery_codes` and `pending_recovery_codes`
+  columns. Apps that list their
   migrations by hand import both from the package.
 - Set `encryptionKey` (32+ characters, from an environment variable). Without it the key is
   derived from the JWT secret, and a later change of the JWT secret makes the stored secrets

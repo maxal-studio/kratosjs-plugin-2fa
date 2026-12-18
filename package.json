@@ -59,8 +59,12 @@
     "@mikro-orm/mysql": "^7.2.14",
     "@mikro-orm/postgresql": "^7.2.14",
     "@mikro-orm/sqlite": "^7.2.14",
+    "@testing-library/react": "^16.3.3",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.5",
+    "jsdom": "^27.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.10"
   },

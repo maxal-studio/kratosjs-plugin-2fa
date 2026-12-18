@@ -1,12 +1,6 @@
-import React, { useState } from 'react';
-import {
-	Button,
-	Input,
-	Label,
-	ErrorAlert,
-	useTranslation,
-	type AuthChallengeProps,
-} from '@maxal_studio/kratosjs-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Button, useTranslation, type AuthChallengeProps } from '@maxal_studio/kratosjs-react';
+import { CodeField, codeToSend, isCompleteCode } from './CodeField';
 
 /**
  * Login challenge UI for TOTP 2FA. Rendered by the host LoginPage when the server returns a
@@ -17,67 +11,65 @@ export function TwoFactorChallenge({ onSubmit, onCancel, error, submitting }: Au
 	const { t } = useTranslation();
 	const [code, setCode] = useState('');
 	const [recovery, setRecovery] = useState(false);
+	const [localError, setLocalError] = useState<string | null>(null);
+	// The server's error stays until the user changes the code
+	const [edited, setEdited] = useState(false);
+	const input = useRef<HTMLInputElement>(null);
+
+	// A refused code: back to the field, so the user can correct it
+	useEffect(() => {
+		if (error) input.current?.focus();
+	}, [error]);
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
-		void onSubmit({ code: code.trim() });
+		if (submitting) return;
+		if (!isCompleteCode(code, recovery ? 'recovery' : 'totp')) {
+			setLocalError(t(recovery ? '2fa:challenge.recovery_incomplete' : '2fa:challenge.code_incomplete'));
+			input.current?.focus();
+			return;
+		}
+		setLocalError(null);
+		setEdited(false);
+		void onSubmit({ code: codeToSend(code) });
 	};
 
 	const toggle = () => {
 		setRecovery(!recovery);
 		setCode('');
+		setLocalError(null);
+		setEdited(true);
 	};
 
-	const ready = recovery ? code.replace(/[\s-]/g, '').length === 16 : code.length === 6;
-
 	return (
-		<form onSubmit={handleSubmit} className="space-y-5">
-			{error && <ErrorAlert message={error} className="mb-2" />}
+		<form noValidate onSubmit={handleSubmit} className="space-y-5">
+			{/* A new key for each kind: the field is replaced and takes the focus */}
+			<CodeField
+				key={recovery ? 'recovery' : 'totp'}
+				id="totp-code"
+				kind={recovery ? 'recovery' : 'totp'}
+				label={recovery ? t('2fa:challenge.recovery_label') : t('2fa:challenge.code_label')}
+				hint={recovery ? t('2fa:challenge.recovery_hint') : t('2fa:challenge.hint')}
+				value={code}
+				onChange={(value) => {
+					setCode(value);
+					setLocalError(null);
+					setEdited(true);
+				}}
+				error={localError ?? (edited ? null : error)}
+				autoFocus
+				inputRef={input}
+			/>
 
-			<div className="space-y-2">
-				<Label htmlFor="totp-code" required>
-					{recovery ? t('2fa:challenge.recovery_label') : t('2fa:challenge.code_label')}
-				</Label>
-				{recovery ? (
-					<Input
-						id="totp-code"
-						autoComplete="off"
-						autoCapitalize="none"
-						spellCheck={false}
-						placeholder="abcd-efgh-ijkl-mnop"
-						autoFocus
-						value={code}
-						onChange={(e: React.ChangeEvent<HTMLInputElement>) => setCode(e.target.value.slice(0, 24))}
-					/>
-				) : (
-					<Input
-						id="totp-code"
-						inputMode="numeric"
-						autoComplete="one-time-code"
-						pattern="[0-9]*"
-						maxLength={6}
-						placeholder="123456"
-						autoFocus
-						value={code}
-						onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-							setCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-						}
-					/>
-				)}
-				<p className="text-xs text-fg-muted">
-					{recovery ? t('2fa:challenge.recovery_hint') : t('2fa:challenge.hint')}
-				</p>
-			</div>
-
-			<Button type="submit" loading={submitting} disabled={!ready} className="w-full h-11">
+			<Button type="submit" loading={submitting} className="h-11 w-full">
 				{t('2fa:challenge.verify')}
 			</Button>
 
-			<Button type="button" variant="ghost" size="sm" onClick={toggle} className="w-full">
+			<Button type="button" variant="ghost" onClick={toggle} className="w-full">
 				{recovery ? t('2fa:challenge.use_app') : t('2fa:challenge.use_recovery')}
 			</Button>
 
-			<Button type="button" variant="ghost" size="sm" onClick={onCancel} className="w-full">
+			<Button type="button" variant="ghost" onClick={onCancel} className="w-full">
 				{t('2fa:challenge.back')}
 			</Button>
 		</form>

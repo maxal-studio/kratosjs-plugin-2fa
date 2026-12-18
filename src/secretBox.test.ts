@@ -50,7 +50,8 @@ describe('recovery codes', () => {
 		const codes = generateRecoveryCodes(10);
 		expect(codes).toHaveLength(10);
 		expect(new Set(codes).size).toBe(10);
-		for (const code of codes) expect(code).toMatch(/^[a-z2-7]{4}-[a-z2-7]{4}-[a-z2-7]{4}-[a-z2-7]{4}$/);
+		// Crockford base32: no i, l, o or u, so nothing looks like another character
+		for (const code of codes) expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{4}(-[0-9a-hjkmnp-tv-z]{4}){3}$/);
 	});
 
 	it('hashes a code the same however it is typed, and never stores it as is', () => {

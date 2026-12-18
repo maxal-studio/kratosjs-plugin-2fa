@@ -51,6 +51,10 @@ function fail(res: KratosReply, status: number, message: string, code: string): 
 export const TWO_FACTOR_CHALLENGE_TYPE = "2fa-totp";
 /** The sign-in enrolment step for users who must set up 2FA (`required`). */
 export const TWO_FACTOR_ENROLL_CHALLENGE_TYPE = "2fa-enroll";
+/** The sign-in step that shows the recovery codes made at enrolment, until they are saved. */
+export const TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE = "2fa-recovery-codes";
+/** Time to set up an authenticator, or to save the codes, before the sign-in restarts. */
+const SETUP_STEP_SECONDS = 30 * 60;
 
 export interface TwoFactorPluginOptions {
   /** Issuer label shown in the authenticator app. Defaults to 'KratosJs'. */
@@ -147,10 +151,11 @@ export class TwoFactorPlugin extends Plugin {
     });
 
     // Required 2FA: a user who must use it and hasn't set it up does so before signing in.
-    // The step comes after the password, so it shows the new secret (and the recovery
-    // codes) only to someone who just proved the password — what the settings page does.
+    // The step comes after the password, so it shows the new secret only to someone who
+    // just proved the password, as the settings page does.
     panel.registerAuthChallenge({
       type: TWO_FACTOR_ENROLL_CHALLENGE_TYPE,
+      ttlSeconds: SETUP_STEP_SECONDS,
       isRequired: async (user: AuthUser, ctx: AuthHookContext) => {
         if (!(await this.isRequiredFor(user))) return false;
         const record = await this.findRecord(ctx.getEm(), user.id);
@@ -160,16 +165,13 @@ export class TwoFactorPlugin extends Plugin {
         const em = ctx.getEm();
         const record = await this.findRecord(em, user.id);
         if (record?.enabled) return {};
-        const secret = generateSecret();
-        const recovery = this.newRecoveryCodes();
-        await this.savePending(em, user.id, record, secret, recovery.stored);
+        // A pending setup keeps its secret: a user who signs in again must not find the
+        // authenticator entry they just added useless.
+        const pending = record ? await this.openSecret(em, record) : null;
+        const secret = pending ?? generateSecret();
+        await this.savePending(em, user.id, record, secret, null);
         const otpauthUrl = buildOtpAuthUrl(user.email, this.issuer, secret);
-        return {
-          secret,
-          otpauthUrl,
-          qrDataUrl: await buildQrDataUrl(otpauthUrl),
-          recoveryCodes: recovery.codes,
-        };
+        return { secret, otpauthUrl, qrDataUrl: await buildQrDataUrl(otpauthUrl) };
       },
       verify: async (user: AuthUser, payload: unknown, ctx: AuthHookContext) => {
         const em = ctx.getEm();
@@ -179,13 +181,45 @@ export class TwoFactorPlugin extends Plugin {
         const code = (payload as { code?: unknown } | null)?.code;
         if (typeof code !== "string") return false;
         if (!(await this.useCode(em, record, code, { recovery: false }))) return false;
+        // The recovery codes are made now that the authenticator works, and kept encrypted
+        // for the next step, which shows them until the user says they saved them.
+        const recovery = this.newRecoveryCodes();
+        const pendingCodes = this.sealCodes(record.userId, recovery.codes);
         const enabled = await em.nativeUpdate(
           this.entity,
           { id: record.id, enabled: false } as any,
-          { enabled: true } as any,
+          { enabled: true, recoveryCodes: recovery.stored, pendingRecoveryCodes: pendingCodes } as any,
         );
         if (enabled !== 1) return false;
-        record.enabled = true;
+        Object.assign(record, { enabled: true, recoveryCodes: recovery.stored, pendingRecoveryCodes: pendingCodes });
+        return true;
+      },
+    });
+
+    // The recovery codes made at enrolment, shown after the set-up is confirmed. Until the
+    // user says they saved them, every sign-in shows them again.
+    panel.registerAuthChallenge({
+      type: TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE,
+      ttlSeconds: SETUP_STEP_SECONDS,
+      isRequired: async (user: AuthUser, ctx: AuthHookContext) => {
+        const record = await this.findRecord(ctx.getEm(), user.id);
+        if (record?.pendingRecoveryCodes) return true;
+        // Decided at sign-in: a user about to enrol gets this step right after it
+        return (!record || record.enabled !== true) && (await this.isRequiredFor(user));
+      },
+      getChallengeData: async (user: AuthUser, ctx: AuthHookContext) => {
+        const record = await this.findRecord(ctx.getEm(), user.id);
+        return { recoveryCodes: record ? this.openCodes(record) : [] };
+      },
+      verify: async (user: AuthUser, payload: unknown, ctx: AuthHookContext) => {
+        if ((payload as { acknowledged?: unknown } | null)?.acknowledged !== true) return false;
+        const em = ctx.getEm();
+        const record = await this.findRecord(em, user.id);
+        if (!record || record.enabled !== true) return false;
+        if (record.pendingRecoveryCodes) {
+          await em.nativeUpdate(this.entity, { id: record.id } as any, { pendingRecoveryCodes: null } as any);
+          record.pendingRecoveryCodes = null;
+        }
         return true;
       },
     });
@@ -275,6 +309,22 @@ export class TwoFactorPlugin extends Plugin {
       record.secret = sealed;
     }
     return opened.secret;
+  }
+
+  /** The enrolment recovery codes, encrypted until the user saves them. */
+  private sealCodes(userId: string | number, codes: string[]): string {
+    return encryptSecret(this.keys[0], `${userId}:recovery-codes`, JSON.stringify(codes));
+  }
+
+  private openCodes(record: IUserTwoFactor): string[] {
+    if (!record.pendingRecoveryCodes) return [];
+    const opened = decryptSecret(this.keys, `${record.userId}:recovery-codes`, record.pendingRecoveryCodes);
+    try {
+      const codes = opened ? JSON.parse(opened.secret) : [];
+      return Array.isArray(codes) ? codes.filter((c) => typeof c === "string") : [];
+    } catch {
+      return [];
+    }
   }
 
   private get recoveryCodeCount(): number {
@@ -409,13 +459,14 @@ export class TwoFactorPlugin extends Plugin {
     const attempt = crypto.randomUUID();
     const userKey = `2fa-manage:${userId}`;
     if (!this.manageAttempts.reserve(attempt, userKey, 60_000)) {
+      // The block lasts until the window of the first failure ends
+      const retryAfter = Math.ceil(this.manageAttempts.userRetryAfterMs(userKey) / 1000);
       sendError(
         res,
-        new TooManyRequestsError(t("2fa:error.too_many_attempts"), {
-          code: "too_many_attempts",
-          // The block lasts until the 15-minute window of the first failure ends
-          retryAfter: this.manageAttempts.windowMs / 1000,
-        }),
+        new TooManyRequestsError(
+          t("2fa:error.too_many_attempts", { minutes: Math.max(1, Math.ceil(retryAfter / 60)) }),
+          { code: "too_many_attempts", retryAfter },
+        ),
         undefined,
         LEGACY,
       );
@@ -584,6 +635,8 @@ export class TwoFactorPlugin extends Plugin {
     }
     const recovery = this.newRecoveryCodes();
     record.recoveryCodes = recovery.stored;
+    // New codes replace any still waiting to be saved from sign-in enrolment
+    record.pendingRecoveryCodes = null;
     await em.flush();
     res.json({ recoveryCodes: recovery.codes });
   }
