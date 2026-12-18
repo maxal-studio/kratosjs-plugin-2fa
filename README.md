@@ -144,3 +144,7 @@ or `too_many_attempts`.
   unreadable: those users can't sign in until you `reset()` them. To change `encryptionKey`,
   move the old one to `previousEncryptionKeys`. To move from the derived default to your own
   key, keep the JWT secret unchanged until every user has signed in once, or `reset()` the rest.
+
+## License
+
+[MIT](./LICENSE)

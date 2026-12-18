@@ -4,6 +4,10 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### License
+
+- MIT (was ISC), with a `LICENSE` file in the package.
+
 ### Added
 
 - **Recovery codes.** Enabling 2FA gives 10 one-time recovery codes (`recoveryCodes` option),
