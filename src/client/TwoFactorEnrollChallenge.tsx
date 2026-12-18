@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, useTranslation, type AuthChallengeProps } from '@maxal_studio/kratosjs-react';
 import { AuthenticatorKey } from './AuthenticatorKey';
 import { CodeField, codeToSend, isCompleteCode } from './CodeField';
+import { StepOver, isStepOver } from './StepOver';
 
 interface EnrollData {
 	secret?: string;
@@ -15,11 +16,19 @@ interface EnrollData {
  * next step, once the set-up works. Rendered for the `2fa-enroll` challenge; submits
  * `{ code }`.
  */
-export function TwoFactorEnrollChallenge({ data, onSubmit, onCancel, error, submitting }: AuthChallengeProps) {
+export function TwoFactorEnrollChallenge({
+	data,
+	onSubmit,
+	onCancel,
+	error,
+	errorCode,
+	submitting,
+}: AuthChallengeProps) {
 	const { t } = useTranslation();
 	const [code, setCode] = useState('');
 	const [localError, setLocalError] = useState<string | null>(null);
 	const [edited, setEdited] = useState(false);
+	const [attempt, setAttempt] = useState(0);
 	const heading = useRef<HTMLHeadingElement>(null);
 	const input = useRef<HTMLInputElement>(null);
 	const enroll = (data ?? {}) as EnrollData;
@@ -27,14 +36,15 @@ export function TwoFactorEnrollChallenge({ data, onSubmit, onCancel, error, subm
 	// A new step: start reading from its heading, not from the field at the bottom
 	useEffect(() => heading.current?.focus(), []);
 	useEffect(() => {
-		if (error) input.current?.focus();
-	}, [error]);
+		if (error && !isStepOver(errorCode)) input.current?.focus();
+	}, [error, errorCode]);
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
 		if (submitting) return;
 		if (!isCompleteCode(code, 'totp')) {
 			setLocalError(t('2fa:challenge.code_incomplete'));
+			setAttempt((n) => n + 1);
 			input.current?.focus();
 			return;
 		}
@@ -42,6 +52,8 @@ export function TwoFactorEnrollChallenge({ data, onSubmit, onCancel, error, subm
 		setEdited(false);
 		void onSubmit({ code: codeToSend(code) });
 	};
+
+	if (error && isStepOver(errorCode)) return <StepOver message={error} onCancel={onCancel} />;
 
 	return (
 		<form noValidate onSubmit={handleSubmit} className="space-y-5">
@@ -59,6 +71,7 @@ export function TwoFactorEnrollChallenge({ data, onSubmit, onCancel, error, subm
 			<CodeField
 				id="enroll-code"
 				label={t('2fa:setup.verify_label')}
+				hint={t('2fa:key.step_enter')}
 				value={code}
 				onChange={(value) => {
 					setCode(value);
@@ -66,6 +79,7 @@ export function TwoFactorEnrollChallenge({ data, onSubmit, onCancel, error, subm
 					setEdited(true);
 				}}
 				error={localError ?? (edited ? null : error)}
+				errorKey={attempt}
 				inputRef={input}
 			/>
 

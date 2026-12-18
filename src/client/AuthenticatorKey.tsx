@@ -43,7 +43,8 @@ export function AuthenticatorKey({ secret, otpauthUrl, qrDataUrl }: Authenticato
 							type="button"
 							variant="secondary"
 							onClick={() => void copy(secret)}
-							icon={<Icon name={state === 'copied' ? 'Check' : 'Copy'} className="h-4 w-4" />}>
+							icon={<Icon name={state === 'copied' ? 'Check' : 'Copy'} className="h-4 w-4" />}
+						>
 							{state === 'copied' ? t('2fa:key.copied') : t('2fa:key.copy')}
 						</Button>
 					)}
@@ -53,7 +54,6 @@ export function AuthenticatorKey({ secret, otpauthUrl, qrDataUrl }: Authenticato
 					{state === 'copied' ? t('2fa:key.copied') : state === 'failed' ? t('2fa:key.copy_failed') : ''}
 				</p>
 			</div>
-			<p className="text-sm text-fg-secondary">{t('2fa:key.step_enter')}</p>
 		</div>
 	);
 }

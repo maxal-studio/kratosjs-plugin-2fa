@@ -6,6 +6,7 @@ const sq = {
 	'error.code_required': 'Shkruani një kod.',
 	'error.run_setup': 'Filloni sërish konfigurimin para se të aktivizoni dy faktorët.',
 	'error.invalid_code': 'Ky kod nuk është i saktë. Shkruani kodin që shfaq tani aplikacioni i autentifikimit.',
+	'error.invalid_recovery_code': 'Ky kod rikuperimi nuk është i saktë, ose është përdorur. Provoni një tjetër.',
 	'error.too_many_attempts':
 		'Shumë kode të gabuara. Provoni përsëri pas {minutes, plural, one {# minute} other {# minutash}}.',
 	'error.already_enabled':
@@ -29,7 +30,8 @@ const sq = {
 		'Llogaria juaj kërkon një hap të dytë për të hyrë: një kod nga një aplikacion autentifikimi në telefonin tuaj. Keni 30 minuta për ta përfunduar.',
 	'enroll.confirm_button': 'Konfirmo dhe vazhdo',
 	// Shtimi i llogarisë në aplikacionin e autentifikimit
-	'key.step_scan': 'Skanoni këtë kod QR me një aplikacion autentifikimi, si Google Authenticator ose Microsoft Authenticator.',
+	'key.step_scan':
+		'Skanoni këtë kod QR me një aplikacion autentifikimi, si Google Authenticator ose Microsoft Authenticator.',
 	'key.qr_alt': 'Kod QR për ta skanuar me aplikacionin e autentifikimit',
 	'key.open_app': 'Hape në një aplikacion autentifikimi në këtë pajisje',
 	'key.manual': 'Nuk mund ta skanoni kodin? Shkruani këtë çelës në aplikacion:',
@@ -40,7 +42,7 @@ const sq = {
 	// Hapi që shfaq kodet e rikuperimit
 	'codes.heading': 'Ruani kodet e rikuperimit',
 	'codes.explain':
-		'Autentifikimi me dy faktorë është aktiv. Nëse humbisni telefonin, secili nga këto kode ju lejon të hyni një herë. Shfaqen vetëm tani.',
+		'Autentifikimi me dy faktorë është aktiv. Nëse humbisni telefonin, secili nga këto kode ju lejon të hyni një herë. Ruajini tani: pasi të vazhdoni, nuk shfaqen më.',
 	'codes.saved_check': 'I kam ruajtur kodet e rikuperimit në një vend të sigurt',
 	'codes.saved_required': 'Konfirmoni që i keni ruajtur kodet e rikuperimit.',
 	'codes.continue': 'Vazhdo',
@@ -53,6 +55,8 @@ const sq = {
 	'recovery.copy_failed': 'Kopjimi nuk funksionoi. Përzgjidhni kodet dhe kopjojini me dorë.',
 	'recovery.download': 'Shkarko kodet',
 	'recovery.file_name': 'kodet-e-rikuperimit.txt',
+	'recovery.file_heading':
+		'Kodet e rikuperimit për dy faktorët, krijuar më {date}. Secili kod ju lejon të hyni një herë.',
 	'recovery.saved_button': 'I kam ruajtur këto kode',
 	'recovery.left':
 		'{count, plural, =0 {Nuk ju ka mbetur asnjë kod rikuperimi.} one {Ju ka mbetur # kod rikuperimi.} other {Ju kanë mbetur # kode rikuperimi.}}',
@@ -65,8 +69,8 @@ const sq = {
 	// Faqja e cilësimeve
 	'setup.request_failed': 'Diçka shkoi keq. Provoni përsëri.',
 	'setup.status_failed': 'Cilësimet e dy faktorëve nuk u ngarkuan. Ringarkoni faqen për të provuar përsëri.',
-	'setup.enabled_toast': 'Autentifikimi me dy faktorë u aktivizua',
-	'setup.disabled_toast': 'Autentifikimi me dy faktorë u çaktivizua',
+	'setup.enabled_toast': 'Autentifikimi me dy faktorë u aktivizua.',
+	'setup.disabled_toast': 'Autentifikimi me dy faktorë u çaktivizua.',
 	'setup.heading': 'Autentifikimi me dy faktorë',
 	'setup.subtitle': 'Hyni me fjalëkalimin dhe një kod nga një aplikacion autentifikimi në telefonin tuaj.',
 	'setup.active': 'Autentifikimi me dy faktorë është aktiv në llogarinë tuaj.',
@@ -77,7 +81,7 @@ const sq = {
 	'setup.disable_heading': 'Çaktivizoni autentifikimin me dy faktorë',
 	'setup.disable_label': 'Kodi nga aplikacioni i autentifikimit, ose një kod rikuperimi',
 	'setup.disable_hint':
-		'Humbët telefonin? Çaktivizoni dy faktorët me një kod rikuperimi, pastaj konfigurojini sërish në telefonin e ri.',
+		'Humbët telefonin? Hyni me një kod rikuperimi, çaktivizoni dy faktorët këtu me një tjetër, pastaj konfigurojini sërish në telefonin e ri. Nëse nuk ju kanë mbetur kode, kërkoni ndihmë nga administratori.',
 	'setup.required_note':
 		'Llogaria juaj duhet të përdorë autentifikimin me dy faktorë: nëse e çaktivizoni, do ta konfiguroni sërish në hyrjen e ardhshme.',
 	'setup.disable_button': 'Çaktivizo dy faktorët',

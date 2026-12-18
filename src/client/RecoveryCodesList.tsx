@@ -18,7 +18,11 @@ export function RecoveryCodesList({ codes, withHeading = true }: RecoveryCodesLi
 	const text = codes.join('\n');
 
 	const download = () => {
-		const url = URL.createObjectURL(new Blob([`${text}\n`], { type: 'text/plain' }));
+		// A heading line, so a file found months later says what it is
+		const heading = t('2fa:recovery.file_heading', {
+			date: new Date().toISOString().slice(0, 10),
+		});
+		const url = URL.createObjectURL(new Blob([`${heading}\n\n${text}\n`], { type: 'text/plain' }));
 		const link = document.createElement('a');
 		link.href = url;
 		link.download = t('2fa:recovery.file_name');
@@ -37,9 +41,12 @@ export function RecoveryCodesList({ codes, withHeading = true }: RecoveryCodesLi
 					<p className="text-sm text-fg-secondary">{t('2fa:recovery.explain')}</p>
 				</div>
 			)}
-			<ul className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-sm text-fg">
+			{/* role="list": Safari drops the list role when list-style is none */}
+			<ul role="list" className="grid grid-cols-1 gap-x-4 gap-y-1 font-mono text-sm text-fg sm:grid-cols-2">
 				{codes.map((code) => (
-					<li key={code}>{code}</li>
+					<li key={code} className="whitespace-nowrap">
+						{code}
+					</li>
 				))}
 			</ul>
 			<div className="flex flex-wrap gap-2">
@@ -48,7 +55,8 @@ export function RecoveryCodesList({ codes, withHeading = true }: RecoveryCodesLi
 						type="button"
 						variant="secondary"
 						onClick={() => void copy(text)}
-						icon={<Icon name={state === 'copied' ? 'Check' : 'Copy'} className="h-4 w-4" />}>
+						icon={<Icon name={state === 'copied' ? 'Check' : 'Copy'} className="h-4 w-4" />}
+					>
 						{state === 'copied' ? t('2fa:recovery.copied') : t('2fa:recovery.copy')}
 					</Button>
 				)}
@@ -56,7 +64,8 @@ export function RecoveryCodesList({ codes, withHeading = true }: RecoveryCodesLi
 					type="button"
 					variant="secondary"
 					onClick={download}
-					icon={<Icon name="Download" className="h-4 w-4" />}>
+					icon={<Icon name="Download" className="h-4 w-4" />}
+				>
 					{t('2fa:recovery.download')}
 				</Button>
 			</div>

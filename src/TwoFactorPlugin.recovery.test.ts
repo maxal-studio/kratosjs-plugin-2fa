@@ -214,6 +214,19 @@ describe('recovery codes', () => {
 		);
 	});
 
+	it('says a refused recovery code is the problem, not the authenticator code', async () => {
+		const { codes } = await enroll();
+		await call('post /auth/2fa/disable', { code: codes[0] });
+		await call('post /auth/2fa/setup');
+		const again = await enroll();
+		const used = await call('post /auth/2fa/disable', { code: codes[0] });
+		expect(used.statusCode).toBe(400);
+		expect(used.body).toMatchObject({ code: 'invalid_recovery_code', message: 'error.invalid_recovery_code' });
+		const wrongTotp = await call('post /auth/2fa/disable', { code: '000000' });
+		expect(wrongTotp.body).toMatchObject({ code: 'invalid_code' });
+		expect(again.codes).toHaveLength(10);
+	});
+
 	it('turns 2FA off with a recovery code (lost authenticator)', async () => {
 		const { codes } = await enroll();
 		expect((await call('post /auth/2fa/disable', { code: codes[3] })).body).toEqual({ disabled: true });

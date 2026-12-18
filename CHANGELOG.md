@@ -55,6 +55,21 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
   losing the phone, reports a failed status load, and says "You have no recovery codes left."
 - The page is **Security › Two-factor authentication** (was "2 Factor Auth" under "System"), and
   the texts avoid jargon. The 429 says how long to wait.
+- A sign-in step that expired or is locked (`errorCode` from kratosjs-react 4) shows the reason
+  as a page error and focuses **Back to sign in**, instead of marking the code field. The
+  recovery-codes step has **Back to sign in** too, and shows a server error as a page error
+  (not on the checkbox).
+- Recovery codes are one column on narrow screens and never break across lines; the list keeps
+  its list role in Safari. The downloaded file starts with a line saying what it is and when it
+  was made.
+- A wrong or used recovery code when turning 2FA off says so (`invalid_recovery_code`), not
+  "enter the code your authenticator app shows". An incomplete recovery code there asks for 16
+  characters.
+- The settings page says "Something went wrong. Try again." when the server can't be reached
+  (not the browser's "Failed to fetch"), shows only the error when the status can't be read
+  (not the "off" state), and names the "on" status it focuses. "Then enter the 6-digit code the
+  app shows." is the code field's hint. A repeated error is announced again, and the error is
+  read before the hint.
 
 ### Action needed
 

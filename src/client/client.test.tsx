@@ -34,7 +34,9 @@ describe('sign-in code step', () => {
 	it('accepts a pasted code with a space', () => {
 		const p = props();
 		wrap(<TwoFactorChallenge {...p} />);
-		fireEvent.change(field('Authentication code'), { target: { value: '123 456' } });
+		fireEvent.change(field('Authentication code'), {
+			target: { value: '123 456' },
+		});
 		fireEvent.click(screen.getByRole('button', { name: 'Verify' }));
 		expect(p.onSubmit).toHaveBeenCalledWith({ code: '123456' });
 	});
@@ -75,8 +77,53 @@ describe('sign-in code step', () => {
 	});
 });
 
+describe('a sign-in step that is over', () => {
+	const expired = 'This sign-in step has expired. Go back and sign in again.';
+
+	it.each([
+		['code step', TwoFactorChallenge],
+		['set-up step', TwoFactorEnrollChallenge],
+		['recovery codes step', TwoFactorRecoveryCodesChallenge],
+	] as const)('the %s shows the reason and focuses Back to sign in', (_name, Step) => {
+		const onCancel = vi.fn();
+		wrap(
+			<Step
+				data={{ recoveryCodes: ['7k2m-9qpx-c4ht-b8rw'] }}
+				onSubmit={vi.fn(async () => {})}
+				onCancel={onCancel}
+				error={expired}
+				errorCode="challenge_expired"
+			/>,
+		);
+		expect(screen.getByRole('alert').textContent).toContain(expired);
+		const back = screen.getByRole('button', { name: 'Back to sign in' });
+		expect(document.activeElement).toBe(back);
+		expect(screen.queryByRole('textbox')).toBeNull();
+		fireEvent.click(back);
+		expect(onCancel).toHaveBeenCalled();
+	});
+
+	it('keeps a wrong-answer error at the field', () => {
+		wrap(
+			<TwoFactorChallenge
+				onSubmit={vi.fn(async () => {})}
+				onCancel={vi.fn()}
+				error="Verification failed. Check what you entered and try again."
+				errorCode="unauthorized"
+			/>,
+		);
+		const input = field('Authentication code');
+		expect(input.getAttribute('aria-invalid')).toBe('true');
+		expect(describedText(input).startsWith('Verification failed')).toBe(true);
+	});
+});
+
 describe('sign-in set-up step', () => {
-	const data = { secret: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP', qrDataUrl: 'data:image/png;base64,AA' };
+	const data = {
+		secret: 'JBSWY3DPEHPK3PXP',
+		otpauthUrl: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP',
+		qrDataUrl: 'data:image/png;base64,AA',
+	};
 
 	it('starts at its heading, links to the app, and shows the key in groups of four', () => {
 		wrap(<TwoFactorEnrollChallenge data={data} onSubmit={vi.fn(async () => {})} onCancel={vi.fn()} />);
@@ -90,7 +137,9 @@ describe('sign-in set-up step', () => {
 	it('sends the code', () => {
 		const onSubmit = vi.fn(async () => {});
 		wrap(<TwoFactorEnrollChallenge data={data} onSubmit={onSubmit} onCancel={vi.fn()} />);
-		fireEvent.change(field('Code from your authenticator app'), { target: { value: '654321' } });
+		fireEvent.change(field('Code from your authenticator app'), {
+			target: { value: '654321' },
+		});
 		fireEvent.click(screen.getByRole('button', { name: en['enroll.confirm_button'] }));
 		expect(onSubmit).toHaveBeenCalledWith({ code: '654321' });
 	});
@@ -117,7 +166,34 @@ describe('sign-in recovery codes step', () => {
 	});
 });
 
+describe('sign-in recovery codes step, leaving', () => {
+	it('offers Back to sign in, and shows a server error as a page error', () => {
+		const onCancel = vi.fn();
+		wrap(
+			<TwoFactorRecoveryCodesChallenge
+				data={{ recoveryCodes: ['7k2m-9qpx-c4ht-b8rw'] }}
+				onSubmit={vi.fn(async () => {})}
+				onCancel={onCancel}
+				error="Something went wrong."
+				errorCode="internal_error"
+			/>,
+		);
+		expect(screen.getByRole('checkbox').getAttribute('aria-invalid')).toBeNull();
+		expect(screen.getByRole('alert').textContent).toContain('Something went wrong.');
+		fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }));
+		expect(onCancel).toHaveBeenCalled();
+	});
+});
+
 describe('recovery codes list', () => {
+	it('is one column on narrow screens and never breaks a code', () => {
+		wrap(<RecoveryCodesList codes={['7k2m-9qpx-c4ht-b8rw']} />);
+		const list = screen.getByRole('list');
+		expect(list.className).toContain('grid-cols-1');
+		expect(list.className).toContain('sm:grid-cols-2');
+		expect(screen.getByText('7k2m-9qpx-c4ht-b8rw').className).toContain('whitespace-nowrap');
+	});
+
 	it('announces a copy, and says so when copying fails', async () => {
 		const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'));
 		vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
@@ -142,12 +218,41 @@ describe('recovery codes list', () => {
 describe('settings page', () => {
 	const BLOCK = { type: 'two-factor-setup' } as any;
 	const respond = (status: number, body: unknown) =>
-		vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
+		vi.fn(
+			async () =>
+				new Response(JSON.stringify(body), {
+					status,
+					headers: { 'Content-Type': 'application/json' },
+				}),
+		);
 
-	it('says the settings did not load when the status request fails', async () => {
+	it('says the settings did not load when the status request fails, and nothing else', async () => {
 		vi.stubGlobal('fetch', respond(500, { message: 'boom' }));
 		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);
 		expect(await screen.findByText(en['setup.status_failed'], {}, { timeout: 3000 })).toBeTruthy();
+		// Not the "off" state: someone with two-factor on must not read that it is off
+		expect(screen.queryByText(en['setup.not_set_up'])).toBeNull();
+		expect(screen.queryByRole('button', { name: en['setup.start_button'] })).toBeNull();
+	});
+
+	it("says something went wrong when the server can't be reached", async () => {
+		let calls = 0;
+		vi.stubGlobal(
+			'fetch',
+			vi.fn(async () => {
+				calls += 1;
+				if (calls === 1)
+					return new Response(JSON.stringify({ enabled: false, required: false }), {
+						status: 200,
+						headers: { 'Content-Type': 'application/json' },
+					});
+				throw new TypeError('Failed to fetch');
+			}),
+		);
+		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);
+		fireEvent.click(await screen.findByRole('button', { name: en['setup.start_button'] }, { timeout: 3000 }));
+		expect(await screen.findByText(en['setup.request_failed'], {}, { timeout: 3000 })).toBeTruthy();
+		expect(screen.queryByText('Failed to fetch')).toBeNull();
 	});
 
 	it('warns when few recovery codes are left', async () => {
@@ -161,9 +266,16 @@ describe('settings page', () => {
 		const fetch = vi.fn(async (url: string) =>
 			url.endsWith('/status')
 				? new Response(JSON.stringify({ enabled: false }), { status: 200 })
-				: new Response(JSON.stringify({ secret: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://x', qrDataUrl: 'data:,' }), {
-						status: 200,
-					}),
+				: new Response(
+						JSON.stringify({
+							secret: 'JBSWY3DPEHPK3PXP',
+							otpauthUrl: 'otpauth://x',
+							qrDataUrl: 'data:,',
+						}),
+						{
+							status: 200,
+						},
+					),
 		);
 		vi.stubGlobal('fetch', fetch);
 		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);

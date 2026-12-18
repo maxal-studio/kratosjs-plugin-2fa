@@ -90,8 +90,9 @@ When a user enables 2FA (on the settings page or in the required sign-in step), 
 one-time recovery codes such as `7k3m-x9qa-2hcd-vw4e`, shown once with Copy and Download
 buttons, after the set-up is confirmed. They use Crockford base32: no `i`, `l`, `o` or `u`,
 and an `O`, `I` or `L` typed by mistake is read as `0`, `1` or `1`. Each code works once, in place of a 6-digit code at sign-in or to turn 2FA off (the
-way back when the authenticator is lost). The settings page shows how many are left and
-replaces them, with a current code (the old ones stop working).
+way back when the authenticator is lost: one code to sign in, another to turn 2FA off, then
+set it up again). The settings page shows how many are left and replaces them, with a current
+code (the old ones stop working).
 
 If a user has lost both the authenticator and the codes, turn their 2FA off from your own code
 after checking who asks, for example in an admin action:
@@ -116,8 +117,8 @@ All under the panel's base path, for the signed-in user only:
 | `POST /auth/2fa/recovery-codes` | `{ code }` | `{ recoveryCodes }` (replaces the old ones)    |
 
 Errors use the panel's shape `{ message, code, requestId }`; `code` is one of
-`auth_required`, `code_required`, `run_setup`, `invalid_code`, `already_enabled`, `not_enabled`
-or `too_many_attempts`.
+`auth_required`, `code_required`, `run_setup`, `invalid_code`, `invalid_recovery_code` (a
+recovery code that is wrong or used), `already_enabled`, `not_enabled` or `too_many_attempts`.
 
 Sign-in steps (answered at the panel's `POST /auth/challenge`):
 

@@ -1,31 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, useTranslation, type AuthChallengeProps } from '@maxal_studio/kratosjs-react';
 import { CodeField, codeToSend, isCompleteCode } from './CodeField';
+import { StepOver, isStepOver } from './StepOver';
 
 /**
  * Login challenge UI for TOTP 2FA. Rendered by the host LoginPage when the server returns a
  * `2fa-totp` challenge. Submits `{ code }` back to `/auth/challenge` via `onSubmit`: a
  * 6-digit code, or a one-time recovery code when the authenticator is not at hand.
  */
-export function TwoFactorChallenge({ onSubmit, onCancel, error, submitting }: AuthChallengeProps) {
+export function TwoFactorChallenge({ onSubmit, onCancel, error, errorCode, submitting }: AuthChallengeProps) {
 	const { t } = useTranslation();
 	const [code, setCode] = useState('');
 	const [recovery, setRecovery] = useState(false);
 	const [localError, setLocalError] = useState<string | null>(null);
 	// The server's error stays until the user changes the code
 	const [edited, setEdited] = useState(false);
+	const [attempt, setAttempt] = useState(0);
 	const input = useRef<HTMLInputElement>(null);
 
 	// A refused code: back to the field, so the user can correct it
 	useEffect(() => {
-		if (error) input.current?.focus();
-	}, [error]);
+		if (error && !isStepOver(errorCode)) input.current?.focus();
+	}, [error, errorCode]);
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
 		if (submitting) return;
 		if (!isCompleteCode(code, recovery ? 'recovery' : 'totp')) {
 			setLocalError(t(recovery ? '2fa:challenge.recovery_incomplete' : '2fa:challenge.code_incomplete'));
+			setAttempt((n) => n + 1);
 			input.current?.focus();
 			return;
 		}
@@ -40,6 +43,8 @@ export function TwoFactorChallenge({ onSubmit, onCancel, error, submitting }: Au
 		setLocalError(null);
 		setEdited(true);
 	};
+
+	if (error && isStepOver(errorCode)) return <StepOver message={error} onCancel={onCancel} />;
 
 	return (
 		<form noValidate onSubmit={handleSubmit} className="space-y-5">
@@ -57,6 +62,7 @@ export function TwoFactorChallenge({ onSubmit, onCancel, error, submitting }: Au
 					setEdited(true);
 				}}
 				error={localError ?? (edited ? null : error)}
+				errorKey={attempt}
 				autoFocus
 				inputRef={input}
 			/>

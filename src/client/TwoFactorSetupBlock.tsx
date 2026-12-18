@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import {
 	authenticatedFetch,
 	Button,
@@ -28,15 +28,21 @@ type FocusTarget = 'setup' | 'codes' | 'status' | 'start' | 'regenerate' | null;
 const LOW_CODES = 2;
 
 async function postJson(url: string, apiBaseUrl: string, body: unknown) {
-	const res = await authenticatedFetch(
-		url,
-		{
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify(body ?? {}),
-		},
-		apiBaseUrl,
-	);
+	let res: Response;
+	try {
+		res = await authenticatedFetch(
+			url,
+			{
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify(body ?? {}),
+			},
+			apiBaseUrl,
+		);
+	} catch {
+		// Offline, or the server can't be reached: not the browser's "Failed to fetch"
+		throw new Error(translate('2fa:setup.request_failed'));
+	}
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) {
 		throw new Error(data.message || data.error || translate('2fa:setup.request_failed'));
@@ -55,6 +61,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 	const { t } = useTranslation();
 
 	const [loading, setLoading] = useState(true);
+	// The status could not be read: show only that, never a guess ("off") at the state
+	const [statusFailed, setStatusFailed] = useState(false);
 	const [pageError, setPageError] = useState<string | null>(null);
 	const [enabled, setEnabled] = useState(false);
 	const [required, setRequired] = useState(false);
@@ -66,7 +74,10 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 	const [code, setCode] = useState('');
 	// The error of the form in use, shown at its field
 	const [formError, setFormError] = useState<string | null>(null);
+	// Counts refusals, so the same error twice is announced twice
+	const [attempt, setAttempt] = useState(0);
 	const [busy, setBusy] = useState(false);
+	const statusTextId = useId();
 
 	const [focusTarget, setFocusTarget] = useState<FocusTarget>(null);
 	const setupHeading = useRef<HTMLHeadingElement>(null);
@@ -102,7 +113,7 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 					setCodesLeft(typeof data.recoveryCodesLeft === 'number' ? data.recoveryCodesLeft : null);
 				}
 			} catch {
-				if (!cancelled) setPageError(t('2fa:setup.status_failed'));
+				if (!cancelled) setStatusFailed(true);
 			} finally {
 				if (!cancelled) setLoading(false);
 			}
@@ -121,7 +132,10 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 	const readyToSend = (kind: CodeKind) => {
 		if (busy) return false;
 		if (isCompleteCode(code, kind)) return true;
-		setFormError(t(kind === 'recovery' ? '2fa:challenge.recovery_incomplete' : '2fa:challenge.code_incomplete'));
+		// Turning off takes either: letters mean a recovery code is being typed
+		const recovery = kind === 'recovery' || (kind === 'any' && /[a-z]/i.test(code));
+		setFormError(t(recovery ? '2fa:challenge.recovery_incomplete' : '2fa:challenge.code_incomplete'));
+		setAttempt((n) => n + 1);
 		codeInput.current?.focus();
 		return false;
 	};
@@ -134,6 +148,7 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 			await work();
 		} catch (err: any) {
 			setFormError(err.message);
+			setAttempt((n) => n + 1);
 			codeInput.current?.focus();
 		} finally {
 			setBusy(false);
@@ -160,7 +175,9 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 		e.preventDefault();
 		if (!readyToSend('totp')) return;
 		void send(async () => {
-			const data = await postJson(`${base}/auth/2fa/enable`, base, { code: codeToSend(code) });
+			const data = await postJson(`${base}/auth/2fa/enable`, base, {
+				code: codeToSend(code),
+			});
 			const codes = Array.isArray(data.recoveryCodes) ? (data.recoveryCodes as string[]) : null;
 			setEnabled(true);
 			setSetup(null);
@@ -176,7 +193,9 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 		e.preventDefault();
 		if (!readyToSend('any')) return;
 		void send(async () => {
-			await postJson(`${base}/auth/2fa/disable`, base, { code: codeToSend(code) });
+			await postJson(`${base}/auth/2fa/disable`, base, {
+				code: codeToSend(code),
+			});
 			setEnabled(false);
 			setCode('');
 			setNewCodes(null);
@@ -190,7 +209,9 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 		e.preventDefault();
 		if (!readyToSend('totp')) return;
 		void send(async () => {
-			const data = await postJson(`${base}/auth/2fa/recovery-codes`, base, { code: codeToSend(code) });
+			const data = await postJson(`${base}/auth/2fa/recovery-codes`, base, {
+				code: codeToSend(code),
+			});
 			const codes = data.recoveryCodes as string[];
 			setNewCodes(codes);
 			setCodesLeft(codes.length);
@@ -212,6 +233,14 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 		return (
 			<div className="flex justify-center py-16">
 				<Spinner size="lg" />
+			</div>
+		);
+	}
+
+	if (statusFailed) {
+		return (
+			<div className="mx-auto py-2" style={{ maxWidth: '36rem' }}>
+				<ErrorAlert message={t('2fa:setup.status_failed')} />
 			</div>
 		);
 	}
@@ -245,7 +274,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 							onClick={() => {
 								setNewCodes(null);
 								setFocusTarget('status');
-							}}>
+							}}
+						>
 							{t('2fa:recovery.saved_button')}
 						</Button>
 					</div>
@@ -254,12 +284,18 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 				{/* On: recovery codes, and turning it off */}
 				{enabled && !setup && !newCodes && (
 					<div className="space-y-6">
+						{/* Focused after a change: a named group, so its text is read */}
 						<div
 							ref={status}
 							tabIndex={-1}
-							className="flex items-center gap-2 rounded-lg border border-success bg-success-soft px-4 py-3 focus:outline-none">
+							role="group"
+							aria-labelledby={statusTextId}
+							className="flex items-center gap-2 rounded-lg border border-success bg-success-soft px-4 py-3 focus:outline-none"
+						>
 							<Icon name="CircleCheck" className="h-5 w-5 shrink-0 text-success" />
-							<span className="text-sm font-medium text-fg">{t('2fa:setup.active')}</span>
+							<span id={statusTextId} className="text-sm font-medium text-fg">
+								{t('2fa:setup.active')}
+							</span>
 						</div>
 
 						<div className="space-y-3">
@@ -279,6 +315,7 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 										value={code}
 										onChange={changeCode}
 										error={formError}
+										errorKey={attempt}
 										autoFocus
 										inputRef={codeInput}
 									/>
@@ -294,7 +331,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 												setCode('');
 												setFormError(null);
 												setFocusTarget('regenerate');
-											}}>
+											}}
+										>
 											{t('2fa:setup.cancel')}
 										</Button>
 									</div>
@@ -308,7 +346,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 										setRegenerating(true);
 										setCode('');
 										setFormError(null);
-									}}>
+									}}
+								>
 									{t('2fa:recovery.regenerate_start')}
 								</Button>
 							)}
@@ -329,6 +368,7 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 									value={code}
 									onChange={changeCode}
 									error={formError}
+									errorKey={attempt}
 									inputRef={codeInput}
 								/>
 								<Button type="submit" variant="danger" loading={busy}>
@@ -349,9 +389,11 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 						<CodeField
 							id="enable-code"
 							label={t('2fa:setup.verify_label')}
+							hint={t('2fa:key.step_enter')}
 							value={code}
 							onChange={changeCode}
 							error={formError}
+							errorKey={attempt}
 							inputRef={codeInput}
 						/>
 						<div className="flex flex-wrap gap-2">
@@ -373,7 +415,8 @@ export default function TwoFactorSetupBlock({ apiBaseUrl }: CustomBlockComponent
 							ref={startButton}
 							onClick={startSetup}
 							loading={busy}
-							icon={<Icon name="ShieldCheck" className="h-4 w-4" />}>
+							icon={<Icon name="ShieldCheck" className="h-4 w-4" />}
+						>
 							{t('2fa:setup.start_button')}
 						</Button>
 					</div>

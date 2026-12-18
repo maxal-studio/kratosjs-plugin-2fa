@@ -473,7 +473,12 @@ export class TwoFactorPlugin extends Plugin {
       return false;
     }
     if (!(await this.useCode(em, record, code, { recovery }))) {
-      fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
+      // Someone typing a recovery code may have no phone: don't send them to the app
+      if (recovery && looksLikeRecoveryCode(code)) {
+        fail(res, 400, t("2fa:error.invalid_recovery_code"), "invalid_recovery_code");
+      } else {
+        fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
+      }
       return false;
     }
     this.manageAttempts.recordSuccess(attempt, userKey, 60_000);

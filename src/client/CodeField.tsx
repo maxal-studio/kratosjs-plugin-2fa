@@ -31,6 +31,8 @@ export interface CodeFieldProps {
 	onChange: (value: string) => void;
 	/** Shown under the field and linked to it (`aria-describedby`, `aria-invalid`). */
 	error?: string | null;
+	/** Change it on each failed attempt: the error is announced again even when its text is the same. */
+	errorKey?: number;
 	kind?: CodeKind;
 	autoFocus?: boolean;
 	inputRef?: React.Ref<HTMLInputElement>;
@@ -50,11 +52,13 @@ export function CodeField({
 	kind = 'totp',
 	autoFocus,
 	inputRef,
+	errorKey,
 }: CodeFieldProps) {
 	const uid = useId();
 	const hintId = `${uid}-hint`;
 	const errorId = `${uid}-error`;
-	const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(' ') || undefined;
+	// The error first: it is what the person needs to hear when focus comes back to the field
+	const describedBy = [error ? errorId : null, hint ? hintId : null].filter(Boolean).join(' ') || undefined;
 
 	const digitsOnly = kind === 'totp';
 	return (
@@ -72,8 +76,16 @@ export function CodeField({
 				value={value}
 				placeholder={digitsOnly ? '123456' : undefined}
 				{...(digitsOnly
-					? { inputMode: 'numeric' as const, autoComplete: 'one-time-code', pattern: '[0-9]*' }
-					: { autoComplete: kind === 'any' ? 'one-time-code' : 'off', autoCapitalize: 'none', spellCheck: false })}
+					? {
+							inputMode: 'numeric' as const,
+							autoComplete: 'one-time-code',
+							pattern: '[0-9]*',
+						}
+					: {
+							autoComplete: kind === 'any' ? 'one-time-code' : 'off',
+							autoCapitalize: 'none',
+							spellCheck: false,
+						})}
 				onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
 					onChange(digitsOnly ? cleanTotp(e.target.value) : e.target.value.slice(0, 32))
 				}
@@ -84,7 +96,7 @@ export function CodeField({
 				</p>
 			)}
 			{error && (
-				<p id={errorId} role="alert" className="text-sm font-medium text-danger-hover">
+				<p key={errorKey} id={errorId} role="alert" className="text-sm font-medium text-danger-hover">
 					{error}
 				</p>
 			)}
