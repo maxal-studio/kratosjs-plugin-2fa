@@ -4,6 +4,11 @@
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.
 
+### Fixed
+
+- The migrations run on PostgreSQL and SQLite as well as MySQL and MariaDB (they used MySQL-only
+  SQL; `{ migrate: false, updateSchema: true }` is no longer needed there). Tested on all three.
+
 ### Changed
 
 - The `/auth/2fa/*` routes answer errors in the panel's error shape: `{ message, code,
@@ -15,8 +20,7 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 ### Action needed
 
 - Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^4.0.0` together with this plugin.
-- On PostgreSQL or SQLite, start the panel with `{ migrate: false, updateSchema: true }`: the bundled migrations are written for MySQL and MariaDB.
-- Run migrations: `Migration20261215000000AddLastUsedStep` adds the `last_used_step` column (MySQL/MariaDB; `updateSchema` adds it elsewhere).
+- Run migrations: `Migration20261215000000AddLastUsedStep` adds the `last_used_step` column.
 - Codes are single-use across sign-in, enable and disable. A user who enables 2FA and signs in (or disables it) within the same 30-second step is refused with the code that enabled it: they wait for the next code. Scripts and tests that enable 2FA and sign in right away must wait for the next step.
 
 ### Security

@@ -55,7 +55,10 @@
     }
   },
   "devDependencies": {
-    "@mikro-orm/migrations": "^7.1.5",
+    "@mikro-orm/migrations": "^7.2.14",
+    "@mikro-orm/mysql": "^7.2.14",
+    "@mikro-orm/postgresql": "^7.2.14",
+    "@mikro-orm/sqlite": "^7.2.14",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19.2.5",
     "typescript": "^5.9.3",

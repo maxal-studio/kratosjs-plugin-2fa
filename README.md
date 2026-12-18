@@ -39,9 +39,7 @@ panel
 `issuer` is the label shown in the user's authenticator app (defaults to `KratosJs`).
 
 On a SQL driver the plugin registers its migration automatically; the `user_two_factor`
-table is created on start. The migration is written for MySQL and MariaDB: on PostgreSQL or
-SQLite, start the panel with `{ migrate: false, updateSchema: true }` so the schema generator
-creates the table.
+table is created on start, on MySQL, MariaDB, PostgreSQL or SQLite.
 
 ### 2. Client
 
