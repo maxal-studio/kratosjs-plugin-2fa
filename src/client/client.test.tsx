@@ -140,18 +140,19 @@ describe('recovery codes list', () => {
 });
 
 describe('settings page', () => {
+	const BLOCK = { type: 'two-factor-setup' } as any;
 	const respond = (status: number, body: unknown) =>
 		vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } }));
 
 	it('says the settings did not load when the status request fails', async () => {
 		vi.stubGlobal('fetch', respond(500, { message: 'boom' }));
-		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" />);
+		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);
 		expect(await screen.findByText(en['setup.status_failed'], {}, { timeout: 3000 })).toBeTruthy();
 	});
 
 	it('warns when few recovery codes are left', async () => {
 		vi.stubGlobal('fetch', respond(200, { enabled: true, required: false, recoveryCodesLeft: 1 }));
-		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" />);
+		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);
 		expect(await screen.findByText('You have 1 recovery code left.', {}, { timeout: 3000 })).toBeTruthy();
 		expect(screen.getByText(en['recovery.low'])).toBeTruthy();
 	});
@@ -165,7 +166,7 @@ describe('settings page', () => {
 					}),
 		);
 		vi.stubGlobal('fetch', fetch);
-		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" />);
+		wrap(<TwoFactorSetupBlock apiBaseUrl="/api" block={BLOCK} />);
 		const start = await screen.findByRole('button', { name: en['setup.start_button'] }, { timeout: 3000 });
 		await act(async () => fireEvent.click(start));
 		expect(document.activeElement).toBe(screen.getByRole('heading', { name: en['setup.setup_heading'] }));
