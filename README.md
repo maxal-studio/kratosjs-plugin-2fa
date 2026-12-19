@@ -39,7 +39,8 @@ panel
 `issuer` is the label shown in the user's authenticator app (defaults to `KratosJs`).
 
 On a SQL driver the plugin registers its migration automatically; the `user_two_factor`
-table is created on start, on MySQL, MariaDB, PostgreSQL or SQLite.
+table is created on start, on MySQL, MariaDB, PostgreSQL or SQLite. The migrations can run
+again after a run that failed half-way (MySQL keeps the changes it made).
 
 ### 2. Client
 
@@ -141,7 +142,9 @@ Sign-in steps (answered at the panel's `POST /auth/challenge`):
   disabling within the same 30-second step needs the next code.
 - Enable, disable and replacing the recovery codes allow 5 wrong codes per user in 15 minutes,
   then answer `429` with `Retry-After` (the seconds left of the block) and the wait in the
-  message.
+  message. These counts, and the sign-in step's (core's `challengeAttempts`), live in the
+  panel's rate-limit store: with several instances, give the panel a shared one
+  (`panel.http({ rateLimitStore })`, e.g. Redis), or each instance allows the full limit.
 - While 2FA is on, `POST /auth/2fa/setup` answers `409`: a new secret can only be set up after
   turning 2FA off, so a stolen session cannot replace the user's authenticator.
 

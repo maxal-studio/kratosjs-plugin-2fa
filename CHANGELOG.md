@@ -31,6 +31,13 @@ For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x
 
 - The migrations run on PostgreSQL and SQLite as well as MySQL and MariaDB (they used MySQL-only
   SQL; `{ migrate: false, updateSchema: true }` is no longer needed there). Tested on all three.
+- The column migrations (`last_used_step`, the recovery code columns) check each column
+  before adding it, so they can run again after a run that failed half-way on MySQL (MySQL
+  keeps the first column; the rerun failed with `Duplicate column name`). They use core's
+  `sqlSchema()`; the plugin's own `dialect.ts` is gone.
+- The enable, disable and recovery-code limit (5 wrong codes in 15 minutes) is counted in the
+  panel's rate-limit store (`panel.http({ rateLimitStore })`), so instances that share a store
+  share it. It was counted in each process.
 
 ### Changed
 

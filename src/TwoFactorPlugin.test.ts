@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
+import { MemoryRateLimitStore } from '@maxal_studio/kratosjs';
 import { TwoFactorPlugin } from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 
@@ -40,10 +41,11 @@ const em = {
 	},
 };
 
-function fakePanel() {
+function fakePanel(store = new MemoryRateLimitStore()) {
 	routes = {};
 	return new Proxy(
 		{
+			getRateLimitStore: () => store,
 			getDriverKind: () => 'sql',
 			getEm: () => em,
 			deriveKey: () => KEY,
@@ -163,6 +165,29 @@ describe('codes are single-use and attempts are limited', () => {
 		expect(blocked.body).toMatchObject({ code: 'too_many_attempts' });
 		// The block lasts the 15-minute window, not a minute: don't invite retries before it ends
 		expect(Number(blocked.headers['Retry-After'])).toBe(900);
+		expect(record).not.toBeNull();
+	});
+
+	it('counts wrong enable/disable codes across instances that share the panel store', async () => {
+		const secret = generateSecret();
+		record = { id: 1, userId: USER.id, secret, enabled: true };
+		const right = generateToken(secret);
+		const wrong = right === '000000' ? '111111' : '000000';
+		// Two processes behind a load balancer, one rate-limit store (Redis in production)
+		const store = new MemoryRateLimitStore();
+		new TwoFactorPlugin().register(fakePanel(store));
+		const first = routes;
+		new TwoFactorPlugin().register(fakePanel(store));
+		const second = routes;
+		const on = async (instance: typeof routes, code: string) => {
+			const res = reply();
+			await instance['post /auth/2fa/disable']({ authUser: USER, body: { code } }, res);
+			return res;
+		};
+		for (const instance of [first, second, first, second, first]) {
+			expect((await on(instance, wrong)).statusCode).toBe(400);
+		}
+		expect((await on(second, right)).statusCode).toBe(429);
 		expect(record).not.toBeNull();
 	});
 

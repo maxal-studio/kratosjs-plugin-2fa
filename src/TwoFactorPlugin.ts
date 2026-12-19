@@ -93,12 +93,14 @@ export class TwoFactorPlugin extends Plugin {
   private entity!: EntitySchema<IUserTwoFactor>;
   /**
    * Wrong codes on enable/disable, per user: 5 in 15 minutes, then 429. (Login codes are
-   * limited by core's challenge limiter.)
+   * limited by core's challenge limiter.) Counted in the panel's rate-limit store, so
+   * instances that share one (`panel.http({ rateLimitStore })`) share the limit.
    */
-  private readonly manageAttempts = new ChallengeAttemptLimiter({
-    perUser: 5,
-    windowSeconds: 900,
-  });
+  private readonly manageAttempts = new ChallengeAttemptLimiter(
+    { perUser: 5, windowSeconds: 900 },
+    () => this.panel.getRateLimitStore(),
+    "2fa-manage",
+  );
 
   constructor(options: TwoFactorPluginOptions = {}) {
     super();
@@ -457,10 +459,11 @@ export class TwoFactorPlugin extends Plugin {
     recovery: boolean,
   ): Promise<boolean> {
     const attempt = crypto.randomUUID();
-    const userKey = `2fa-manage:${userId}`;
-    if (!this.manageAttempts.reserve(attempt, userKey, 60_000)) {
+    const userKey = userId;
+    const reservation = await this.manageAttempts.reserve(attempt, userKey, 60_000);
+    if (!reservation.allowed) {
       // The block lasts until the window of the first failure ends
-      const retryAfter = Math.ceil(this.manageAttempts.userRetryAfterMs(userKey) / 1000);
+      const retryAfter = Math.ceil(reservation.retryAfterMs / 1000);
       sendError(
         res,
         new TooManyRequestsError(
@@ -481,7 +484,7 @@ export class TwoFactorPlugin extends Plugin {
       }
       return false;
     }
-    this.manageAttempts.recordSuccess(attempt, userKey, 60_000);
+    await this.manageAttempts.recordSuccess(attempt, userKey, 60_000);
     return true;
   }
 

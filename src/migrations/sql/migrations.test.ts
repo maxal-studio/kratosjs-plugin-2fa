@@ -46,7 +46,47 @@ const databases = [
     : []),
 ];
 
-describe.each(databases)("migrations on $name", ({ options }) => {
+async function initOrm(options: object) {
+  return MikroORM.init({
+    ...(options as any),
+    entities: [createUserTwoFactorEntity("sql")],
+    extensions: [Migrator],
+    allowGlobalContext: true,
+    migrations: {
+      tableName: "plugin_migrations_test",
+      snapshot: false,
+      migrationsList: migrations.map((MigrationClass) => ({
+        name: MigrationClass.name,
+        class: MigrationClass,
+      })),
+    },
+  });
+}
+
+describe.each(databases)("migrations on $name", ({ name, options }) => {
+  // MySQL keeps the schema changes of a migration that failed half-way: the rerun must
+  // finish the job instead of failing on the column the first run added.
+  it.each([
+    [Migration20260101000000CreateUserTwoFactor.name, "last_used_step", "int"],
+    [Migration20261215000000AddLastUsedStep.name, "recovery_codes", "text"],
+  ])("reruns after a failed run kept a column (after %s: %s)", async (doneUpTo, column, type) => {
+    const orm = await initOrm(options);
+    try {
+      await orm.migrator.up({ to: doneUpTo });
+      const q = name === "postgresql" ? '"' : "`";
+      await orm.em
+        .getConnection()
+        .execute(`alter table ${q}user_two_factor${q} add column ${q}${column}${q} ${type} null;`);
+      await orm.migrator.up();
+      expect(await orm.migrator.getPending()).toHaveLength(0);
+      await orm.migrator.down({ to: 0 });
+    } finally {
+      await orm.schema.drop({ dropMigrationsTable: true }).catch(() => undefined);
+      await orm.close(true);
+    }
+  });
+
+
   it("create a table the entity can use, and drop it again", async () => {
     const Entity = createUserTwoFactorEntity("sql");
     const orm = await MikroORM.init({

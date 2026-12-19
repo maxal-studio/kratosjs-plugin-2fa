@@ -1,3 +1,4 @@
+import { MemoryRateLimitStore } from '@maxal_studio/kratosjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import {
@@ -51,10 +52,12 @@ const em = {
 const ctx = { getEm: () => em };
 
 function fakePanel(derived: Buffer = KEY) {
+	const store = new MemoryRateLimitStore();
 	routes = {};
 	challenges = {};
 	return new Proxy(
 		{
+			getRateLimitStore: () => store,
 			getDriverKind: () => 'sql',
 			getEm: () => em,
 			deriveKey: (purpose: string) => (purpose === '2fa-secrets' ? derived : crypto.randomBytes(32)),

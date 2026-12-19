@@ -1,5 +1,5 @@
 import { Migration } from '@mikro-orm/migrations';
-import { sqlDialect } from './dialect';
+import { sqlDialect } from '@maxal_studio/kratosjs';
 
 /**
  * 2FA plugin migration — creates the table that stores per-user TOTP secrets

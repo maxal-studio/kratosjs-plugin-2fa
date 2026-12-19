@@ -1,27 +1,22 @@
 import { Migration } from '@mikro-orm/migrations';
-import { sqlDialect } from './dialect';
+import { sqlSchema } from '@maxal_studio/kratosjs';
 
 /**
  * 2FA plugin migration — stores the time step of the last accepted code, so a code can be
- * used only once (4.0).
+ * used only once (4.0). Checks the column first: MySQL keeps the changes of a run that
+ * failed, and the rerun must not add it twice.
  */
 export class Migration20261215000000AddLastUsedStep extends Migration {
 	async up(): Promise<void> {
-		const dialect = sqlDialect(this.driver.getPlatform());
-		if (dialect === 'postgresql') {
-			this.addSql('alter table "user_two_factor" add column "last_used_step" int null;');
-		} else if (dialect === 'sqlite') {
-			this.addSql('alter table `user_two_factor` add column `last_used_step` integer null;');
-		} else {
-			this.addSql('alter table `user_two_factor` add column `last_used_step` int null;');
-		}
+		const schema = sqlSchema(this);
+		if (await schema.hasColumn('user_two_factor', 'last_used_step')) return;
+		const type = schema.dialect === 'sqlite' ? 'integer' : 'int';
+		this.addSql(`alter table ${schema.q('user_two_factor')} add column ${schema.q('last_used_step')} ${type} null;`);
 	}
 
 	async down(): Promise<void> {
-		if (sqlDialect(this.driver.getPlatform()) === 'postgresql') {
-			this.addSql('alter table "user_two_factor" drop column "last_used_step";');
-			return;
-		}
-		this.addSql('alter table `user_two_factor` drop column `last_used_step`;');
+		const schema = sqlSchema(this);
+		if (!(await schema.hasColumn('user_two_factor', 'last_used_step'))) return;
+		this.addSql(`alter table ${schema.q('user_two_factor')} drop column ${schema.q('last_used_step')};`);
 	}
 }
