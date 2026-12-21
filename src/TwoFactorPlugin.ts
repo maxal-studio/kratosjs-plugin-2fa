@@ -6,15 +6,16 @@ import {
   KratosRequest,
   KratosReply,
   adminRoute,
-  ChallengeAttemptLimiter,
   HttpError,
   TooManyRequestsError,
   sendError,
   getLogger,
   t,
+  Action,
+  FormBuilder,
+  Textarea,
 } from "@maxal_studio/kratosjs";
 
-import crypto from "crypto";
 import en from "./lang/en";
 import sq from "./lang/sq";
 import type { EntityManager, EntitySchema } from "@mikro-orm/core";
@@ -56,18 +57,70 @@ export const TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE = "2fa-recovery-codes";
 /** Time to set up an authenticator, or to save the codes, before the sign-in restarts. */
 const SETUP_STEP_SECONDS = 30 * 60;
 
+/** The factor the plugin's events and its confirm method name. */
+export const TWO_FACTOR_FACTOR = "totp";
+
+/** What every 2FA event carries: ids only, never a secret or a code. */
+export interface TwoFactorEventBase {
+  /** The guard of the request (absent for a call outside a request, such as a script). */
+  guard?: string;
+  /** The user source of the user whose 2FA changed. */
+  userSource: string;
+  /** The user whose 2FA changed (the subject). */
+  userId: string;
+  /** Who did it: the user themself, or an admin for a reset. */
+  actorId?: string;
+  /** Always `'totp'`. */
+  factor: "totp";
+  /** The client's IP (`req.ip`). */
+  ip?: string;
+}
+
+/** What a failed code on a settings route says. */
+export type TwoFactorOperation = "enable" | "disable" | "regenerate";
+
+declare module "@maxal_studio/kratosjs" {
+  /** The 2FA plugin's auth events (`panel.auth().on('two_factor_enabled', …)`), Gamnoid #49. */
+  interface AuthEventMap {
+    /** A setup started on the settings page (a new, unconfirmed secret). */
+    two_factor_setup_started: TwoFactorEventBase;
+    /** 2FA is on: confirmed on the settings page, or at sign-in (required 2FA). */
+    two_factor_enabled: TwoFactorEventBase & { via: "settings" | "sign_in" };
+    /** 2FA turned off by the user, with a TOTP code or a recovery code. */
+    two_factor_disabled: TwoFactorEventBase & { with: "totp" | "recovery_code" };
+    two_factor_recovery_regenerated: TwoFactorEventBase;
+    /** A recovery code signed the user in (one fewer left). */
+    two_factor_recovery_code_used: TwoFactorEventBase & { left: number };
+    /** An admin (or a script) removed a user's 2FA. `reason` as the admin typed it. */
+    two_factor_reset: TwoFactorEventBase & { reason?: string; sessionsRevoked: number; tokensRevoked: number };
+    /** A wrong code (or the attempt budget's end) on a settings route. */
+    two_factor_failed: TwoFactorEventBase & {
+      operation: TwoFactorOperation;
+      reason: "invalid_code" | "invalid_recovery_code" | "rate_limited";
+    };
+  }
+}
+
+/** `NODE_ENV` values where the plugin may run without its own key. */
+const KEYLESS_ENVS = new Set(["development", "test"]);
+
 export interface TwoFactorPluginOptions {
   /** Issuer label shown in the authenticator app. Defaults to 'KratosJs'. */
   issuer?: string;
   /**
    * The key that encrypts TOTP secrets at rest (AES-256-GCM): 32 bytes, or a string of at
-   * least 32 characters. Defaults to `panel.deriveKey('2fa-secrets')`, which changes when
-   * the JWT secret changes: set your own key if you may rotate the JWT secret.
+   * least 32 characters. **Required** unless `NODE_ENV` is `development` or `test` (5.0,
+   * Gamnoid #14): `register()` refuses to start without it. Keep it apart from the auth
+   * secret, so rotating that secret never touches 2FA. In development and tests the default
+   * is `panel.deriveKey('2fa-secrets')`.
    */
   encryptionKey?: string | Buffer;
   /**
    * Keys secrets may still be encrypted with, after a key change. A secret opened with one
-   * is re-encrypted with `encryptionKey` the next time it is used.
+   * is re-encrypted with `encryptionKey` the next time it is used, or by `reencryptAll()`.
+   * Default: the keys derived from the auth secrets (`panel.deriveKeys('2fa-secrets')`, the
+   * 4.x default key), with a warning, so 4.x data still opens. Run `reencryptAll()` once,
+   * then set `previousEncryptionKeys: []`.
    */
   previousEncryptionKeys?: Array<string | Buffer>;
   /**
@@ -77,6 +130,33 @@ export interface TwoFactorPluginOptions {
   required?: boolean | ((user: AuthUser) => boolean | Promise<boolean>);
   /** How many one-time recovery codes a user gets. Default 10. */
   recoveryCodes?: number;
+}
+
+/** `plugin.resetAction()`: an action on the app's user resource that removes a user's 2FA. */
+export interface TwoFactorResetActionOptions {
+  /**
+   * Who may reset (required): the super admin, say `(user) => isSuperAdmin(user)` from the
+   * permissions plugin. Checked where the action is offered and again when it runs.
+   */
+  authorize: (user: AuthUser, record: any) => boolean | Promise<boolean>;
+  /** Ask for a reason (stored in the `two_factor_reset` event). Default true. */
+  reason?: boolean;
+  /** The action name. Default `'reset-2fa'`. */
+  name?: string;
+  /** The user source of the resource's users. Default: the panel guard's source. */
+  userSource?: string;
+}
+
+/** What `reencryptAll()` did. */
+export interface ReencryptResult {
+  /** Rows read. */
+  checked: number;
+  /** TOTP secrets saved again under the current key. */
+  secrets: number;
+  /** Pending recovery codes (from sign-in enrolment) saved again under the current key. */
+  recoveryCodes: number;
+  /** Rows no key opens (left as they are; `reset()` them). */
+  failed: number;
 }
 
 /**
@@ -91,16 +171,6 @@ export class TwoFactorPlugin extends Plugin {
   private readonly options: TwoFactorPluginOptions;
   private panel!: Panel;
   private entity!: EntitySchema<IUserTwoFactor>;
-  /**
-   * Wrong codes on enable/disable, per user: 5 in 15 minutes, then 429. (Login codes are
-   * limited by core's challenge limiter.) Counted in the panel's rate-limit store, so
-   * instances that share one (`panel.http({ rateLimitStore })`) share the limit.
-   */
-  private readonly manageAttempts = new ChallengeAttemptLimiter(
-    { perUser: 5, windowSeconds: 900 },
-    () => this.panel.getRateLimitStore(),
-    "2fa-manage",
-  );
 
   constructor(options: TwoFactorPluginOptions = {}) {
     super();
@@ -113,6 +183,22 @@ export class TwoFactorPlugin extends Plugin {
 
   register(panel: Panel): void {
     this.panel = panel;
+    this.keyCache = undefined;
+    // Gamnoid #14: a key derived from the auth secret changes when that secret is rotated
+    // and locks everyone out of 2FA. Production needs a key of its own.
+    if (this.options.encryptionKey === undefined || this.options.encryptionKey === null) {
+      if (!KEYLESS_ENVS.has(process.env.NODE_ENV ?? "")) {
+        throw new Error(
+          "[kratosjs-plugin-2fa] encryptionKey is required (unless NODE_ENV is development or test): " +
+            "pass new TwoFactorPlugin({ encryptionKey: process.env.TWO_FACTOR_KEY }) with 32 bytes or " +
+            "a string of at least 32 characters. Upgrading from 4.x: secrets made with the old default " +
+            "still open (previousEncryptionKeys defaults to the key derived from the auth secret).",
+        );
+      }
+    } else {
+      toKey(this.options.encryptionKey); // a short key fails now, not at the first sign-in
+    }
+    for (const key of this.options.previousEncryptionKeys ?? []) toKey(key);
     panel.registerTranslations("2fa", { en, sq });
 
     const driver = panel.getDriverKind();
@@ -146,10 +232,40 @@ export class TwoFactorPlugin extends Plugin {
         if (typeof code !== "string") {
           return false;
         }
-        return this.useCode(ctx.getEm(), record, code, { recovery: true });
+        const ok = await this.useCode(ctx.getEm(), record, code, { recovery: true });
+        if (ok && looksLikeRecoveryCode(code)) {
+          await this.emit("two_factor_recovery_code_used", {
+            ...this.who(ctx.req, user.id, ctx.userSource),
+            left: this.recoveryHashes(record).length,
+          });
+        }
+        return ok;
       },
       // Nothing sensitive is sent to the client — the secret never leaves the server here.
-      getChallengeData: () => ({}),
+      // `recovery`: the step takes a recovery code too (the step-up dialog renders the same
+      // component without data, where recovery codes are refused).
+      getChallengeData: () => ({ recovery: true }),
+    });
+
+    // Step-up (Gamnoid #38): POST /auth/confirm { method: 'totp', payload: { code } } and
+    // requireFreshAuth({ methods: ['totp'] }). Core counts wrong codes on the factor budget
+    // it shares with the 2fa-totp sign-in step and the settings routes below. A TOTP code
+    // only: a recovery code is the way back in, not a confirmation.
+    panel.registerConfirmMethod({
+      name: TWO_FACTOR_FACTOR,
+      challengeTypes: [TWO_FACTOR_CHALLENGE_TYPE],
+      isAvailable: async (user: AuthUser) => {
+        const record = await this.findRecord(this.panel.getEm(), user.id);
+        return !!record && record.enabled === true;
+      },
+      verify: async (user: AuthUser, payload: unknown) => {
+        const em = this.panel.getEm();
+        const record = await this.findRecord(em, user.id);
+        if (!record || record.enabled !== true) return false;
+        const code = (payload as { code?: unknown } | null)?.code;
+        if (typeof code !== "string") return false;
+        return this.useCode(em, record, code, { recovery: false });
+      },
     });
 
     // Required 2FA: a user who must use it and hasn't set it up does so before signing in.
@@ -194,6 +310,7 @@ export class TwoFactorPlugin extends Plugin {
         );
         if (enabled !== 1) return false;
         Object.assign(record, { enabled: true, recoveryCodes: recovery.stored, pendingRecoveryCodes: pendingCodes });
+        await this.emit("two_factor_enabled", { ...this.who(ctx.req, user.id, ctx.userSource), via: "sign_in" });
         return true;
       },
     });
@@ -265,6 +382,183 @@ export class TwoFactorPlugin extends Plugin {
     return removed > 0;
   }
 
+  /**
+   * An action for the app's user resource that removes a user's 2FA (Gamnoid #18): only
+   * for `authorize`d users (the super admin), with a fresh sign-in or confirmation
+   * (`'2fa.reset'` of core's fresh-auth list), a reason, and the `two_factor_reset` event.
+   * The user's sessions and tokens end; they set up 2FA again at the next sign-in when it
+   * is required.
+   *
+   * ```ts
+   * const resetTwoFactor = twoFactor.resetAction({ authorize: user => isSuperAdmin(user) });
+   * // in the user resource:
+   * static table() {
+   *   return TableBuilder.make().actions([resetTwoFactor]);
+   * }
+   * static actions() {
+   *   // core runs the handlers actions() returns
+   *   return { [resetTwoFactor.getName()]: resetTwoFactor.getHandler()! };
+   * }
+   * ```
+   */
+  resetAction(options: TwoFactorResetActionOptions): Action {
+    if (typeof options?.authorize !== "function") {
+      throw new Error("[kratosjs-plugin-2fa] resetAction() needs { authorize: (user, record) => boolean }.");
+    }
+    const askReason = options.reason !== false;
+    const action = Action.make(options.name ?? "reset-2fa")
+      .label(t("2fa:reset.label"))
+      .icon("ShieldOff")
+      .color("danger")
+      .requiresConfirmation()
+      .modalHeading(t("2fa:reset.heading"))
+      .modalDescription(t("2fa:reset.description"))
+      .writes()
+      .visible(async ({ user, record }) => !!user && (await options.authorize(user, record)));
+    if (askReason) {
+      action.form(
+        FormBuilder.make().schema([Textarea.make("reason").label(t("2fa:reset.reason")).required()]),
+      );
+    }
+    return action.action(async (data: any) => {
+      const req: KratosRequest | undefined = data?.request;
+      const actor: AuthUser | undefined = data?.user;
+      const records: any[] = Array.isArray(data?.records) ? data.records : [];
+      if (!req || !actor) throw new HttpError(401, t("2fa:error.auth_required"), { code: "auth_required" });
+      for (const record of records) {
+        if (!(await options.authorize(actor, record))) {
+          throw new HttpError(403, t("2fa:reset.not_allowed"), { code: "not_allowed" });
+        }
+      }
+      await this.panel.auth().assertFreshAuth(req, "2fa.reset");
+      const reason = typeof data?.formData?.reason === "string" ? data.formData.reason.trim() : "";
+      if (askReason && !reason) {
+        throw new HttpError(400, t("2fa:reset.reason_required"), { code: "reason_required" });
+      }
+      const userSource = options.userSource ?? this.panelUserSource();
+      const em: EntityManager = data?.em ?? this.panel.getEm();
+      let count = 0;
+      for (const record of records) {
+        const userId = String(record?.id ?? record?._id);
+        if (await this.reset(userId, em)) count++;
+        // Whatever was signed in with the old factor ends now
+        const revoked = await this.panel.auth().revokeSessions({ users: userSource, id: userId });
+        await this.emit("two_factor_reset", {
+          ...this.who(req, userId, userSource),
+          ...(askReason ? { reason } : {}),
+          sessionsRevoked: revoked.sessions,
+          tokensRevoked: revoked.tokens,
+        });
+      }
+      return { success: true, message: t("2fa:reset.done", { count }) };
+    });
+  }
+
+  /**
+   * Save every secret and pending recovery code that is not under the current
+   * `encryptionKey` (a previous key, the 4.x default key, or plaintext) again under it. Run
+   * it once after setting a new key, then drop the old one from `previousEncryptionKeys`.
+   * Rows no key opens are counted as `failed` and left as they are.
+   *
+   * ```ts
+   * await panel.start(0); // or after the ORM is up in a script
+   * console.log(await twoFactor.reencryptAll());
+   * ```
+   */
+  async reencryptAll(
+    em: EntityManager = this.panel.getEm().fork(),
+    options: { batchSize?: number } = {},
+  ): Promise<ReencryptResult> {
+    const batchSize = Math.max(1, Math.floor(options.batchSize ?? 200));
+    const result: ReencryptResult = { checked: 0, secrets: 0, recoveryCodes: 0, failed: 0 };
+    for (let offset = 0; ; offset += batchSize) {
+      const rows = (await em.find(this.entity, {} as any, {
+        orderBy: { id: "asc" } as any,
+        limit: batchSize,
+        offset,
+      })) as IUserTwoFactor[];
+      if (rows.length === 0) break;
+      for (const row of rows) {
+        result.checked++;
+        const userId = String(row.userId);
+        const patch: Partial<IUserTwoFactor> = {};
+        const secret = decryptSecret(this.keys, userId, row.secret);
+        if (!secret) result.failed++;
+        else if (secret.rewrap) patch.secret = this.seal(userId, secret.secret);
+        if (row.pendingRecoveryCodes) {
+          const codes = decryptSecret(this.keys, `${userId}:recovery-codes`, row.pendingRecoveryCodes);
+          if (!codes) {
+            if (secret) result.failed++;
+          } else if (codes.rewrap) {
+            patch.pendingRecoveryCodes = encryptSecret(this.keys[0], `${userId}:recovery-codes`, codes.secret);
+          }
+        }
+        if (Object.keys(patch).length === 0) continue;
+        // Conditional on the values read: a sign-in that changed the row meanwhile wins
+        const saved = await em.nativeUpdate(
+          this.entity,
+          { id: row.id, secret: row.secret, pendingRecoveryCodes: row.pendingRecoveryCodes ?? null } as any,
+          patch as any,
+        );
+        if (saved === 1) {
+          if (patch.secret) result.secrets++;
+          if (patch.pendingRecoveryCodes) result.recoveryCodes++;
+        }
+      }
+      em.clear();
+      if (rows.length < batchSize) break;
+    }
+    return result;
+  }
+
+  /** The panel guard's user source (the admin's users). */
+  private panelUserSource(): string {
+    const auth = this.panel.auth();
+    const guard = auth.getGuard(auth.getPanelGuard());
+    return (guard as { users?: string } | undefined)?.users ?? "default";
+  }
+
+  /** The ids of an event: the subject, the actor (the request's user), guard and IP. */
+  private who(req: KratosRequest | undefined, userId: string | number, userSource?: string): TwoFactorEventBase {
+    const auth = req?.auth;
+    return {
+      ...(auth?.guard ? { guard: auth.guard } : {}),
+      userSource: userSource ?? auth?.userSource ?? this.panelUserSource(),
+      userId: String(userId),
+      ...(auth?.user?.id !== undefined ? { actorId: String(auth.user.id) } : {}),
+      factor: TWO_FACTOR_FACTOR,
+      ...(req?.ip ? { ip: req.ip } : {}),
+    };
+  }
+
+  /** Raise a 2FA auth event (listeners never fail the request: core logs their errors). */
+  private async emit<E extends keyof import("@maxal_studio/kratosjs").AuthEventMap>(
+    name: E,
+    payload: import("@maxal_studio/kratosjs").AuthEventMap[E],
+  ): Promise<void> {
+    const auth = this.panel.getAuthService?.();
+    if (!auth) return;
+    await auth.events.emit(name, payload);
+  }
+
+  /**
+   * Fresh auth for a settings operation (core's list: `2fa.setup`, `2fa.disable`,
+   * `2fa.regenerate`; tune or turn off in `auth({ freshAuth: { require } })`). Answers 403
+   * itself and returns false when the session is not fresh enough.
+   */
+  private async fresh(req: KratosRequest, res: KratosReply, action: string): Promise<boolean> {
+    try {
+      await this.panel.auth().assertFreshAuth(req, action);
+      return true;
+    } catch (error) {
+      if (error instanceof HttpError) {
+        sendError(res, error, req, LEGACY);
+        return false;
+      }
+      throw error;
+    }
+  }
+
   private async isRequiredFor(user: AuthUser): Promise<boolean> {
     const required = this.options.required;
     if (typeof required === "function") return (await required(user)) === true;
@@ -273,18 +567,42 @@ export class TwoFactorPlugin extends Plugin {
 
   private keyCache?: Buffer[];
 
-  /** The current key first, then the previous ones. Resolved on first use. */
+  /**
+   * The current key first, then the previous ones. Resolved on first use. Without
+   * `previousEncryptionKeys`, the keys derived from the auth secrets come after the current
+   * one (the 4.x default key), with a warning.
+   */
   private get keys(): Buffer[] {
     if (!this.keyCache) {
-      const current = this.options.encryptionKey
-        ? toKey(this.options.encryptionKey)
-        : this.panel.deriveKey("2fa-secrets");
+      const derived = (): Buffer[] => {
+        try {
+          return this.panel.deriveKeys("2fa-secrets");
+        } catch {
+          return [];
+        }
+      };
+      const own = this.options.encryptionKey;
+      const current = own !== undefined && own !== null ? toKey(own) : derived()[0];
       if (!Buffer.isBuffer(current) || current.length !== 32) {
         throw new Error(
-          "[kratosjs-plugin-2fa] No key to encrypt 2FA secrets: pass `encryptionKey` or configure panel.auth({ jwt: { secret } }).",
+          "[kratosjs-plugin-2fa] No key to encrypt 2FA secrets: pass `encryptionKey` (or, in development, configure panel.auth({ secret })).",
         );
       }
-      this.keyCache = [current, ...(this.options.previousEncryptionKeys ?? []).map(toKey)];
+      let previous: Buffer[];
+      if (this.options.previousEncryptionKeys !== undefined) {
+        previous = this.options.previousEncryptionKeys.map(toKey);
+      } else {
+        previous = derived();
+        if (own !== undefined && own !== null && previous.length > 0) {
+          getLogger().warn(
+            "[kratosjs-plugin-2fa] previousEncryptionKeys defaults to the key derived from the auth secret (the 4.x default), " +
+              "so 2FA secrets made with it still open. Run plugin.reencryptAll() once, then set previousEncryptionKeys: [].",
+          );
+        }
+      }
+      const keys = [current];
+      for (const key of previous) if (!keys.some((k) => k.equals(key))) keys.push(key);
+      this.keyCache = keys;
     }
     return this.keyCache;
   }
@@ -321,6 +639,11 @@ export class TwoFactorPlugin extends Plugin {
   private openCodes(record: IUserTwoFactor): string[] {
     if (!record.pendingRecoveryCodes) return [];
     const opened = decryptSecret(this.keys, `${record.userId}:recovery-codes`, record.pendingRecoveryCodes);
+    if (!opened) {
+      getLogger().warn("[kratosjs-plugin-2fa] Pending recovery codes could not be decrypted (wrong encryptionKey?)", {
+        userId: String(record.userId),
+      });
+    }
     try {
       const codes = opened ? JSON.parse(opened.secret) : [];
       return Array.isArray(codes) ? codes.filter((c) => typeof c === "string") : [];
@@ -447,44 +770,48 @@ export class TwoFactorPlugin extends Plugin {
   }
 
   /**
-   * Check a code for enable/disable under the per-user attempt limit. Answers the reply
-   * (429 or 400) and returns false when the code is refused.
+   * Check a code on a settings route against the user's TOTP factor budget, the one core
+   * shares between the 2fa-totp sign-in step and POST /auth/confirm (`factor:totp:<source>:<id>`
+   * on the auth store's counters; `auth({ factorAttempts })`, default 10 per 15 minutes).
+   * Answers the reply (429 or 400) and returns false when the code is refused.
    */
   private async checkManageCode(
+    req: KratosRequest,
     em: EntityManager,
     userId: string,
     record: IUserTwoFactor,
     code: string,
     res: KratosReply,
     recovery: boolean,
+    operation: TwoFactorOperation,
   ): Promise<boolean> {
-    const attempt = crypto.randomUUID();
-    const userKey = userId;
-    const reservation = await this.manageAttempts.reserve(attempt, userKey, 60_000);
-    if (!reservation.allowed) {
-      // The block lasts until the window of the first failure ends
-      const retryAfter = Math.ceil(reservation.retryAfterMs / 1000);
+    const factors = this.panel.auth().factors;
+    const userSource = req.auth?.userSource ?? this.panelUserSource();
+    const who = this.who(req, userId, userSource);
+    const blocked = await factors.blocked(TWO_FACTOR_FACTOR, userSource, userId);
+    if (blocked !== null) {
+      const retryAfter = Math.ceil(blocked);
+      await this.emit("two_factor_failed", { ...who, operation, reason: "rate_limited" });
       sendError(
         res,
         new TooManyRequestsError(
           t("2fa:error.too_many_attempts", { minutes: Math.max(1, Math.ceil(retryAfter / 60)) }),
           { code: "too_many_attempts", retryAfter },
         ),
-        undefined,
+        req,
         LEGACY,
       );
       return false;
     }
     if (!(await this.useCode(em, record, code, { recovery }))) {
+      await factors.failed(TWO_FACTOR_FACTOR, userSource, userId);
       // Someone typing a recovery code may have no phone: don't send them to the app
-      if (recovery && looksLikeRecoveryCode(code)) {
-        fail(res, 400, t("2fa:error.invalid_recovery_code"), "invalid_recovery_code");
-      } else {
-        fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
-      }
+      const reason = recovery && looksLikeRecoveryCode(code) ? "invalid_recovery_code" : "invalid_code";
+      await this.emit("two_factor_failed", { ...who, operation, reason });
+      fail(res, 400, t(`2fa:error.${reason}`), reason);
       return false;
     }
-    await this.manageAttempts.recordSuccess(attempt, userKey, 60_000);
+    await factors.succeeded(TWO_FACTOR_FACTOR, userSource, userId);
     return true;
   }
 
@@ -525,11 +852,15 @@ export class TwoFactorPlugin extends Plugin {
       fail(res, 409, t("2fa:error.already_enabled"), "already_enabled");
       return;
     }
+    // A session alone (a stolen cookie, an unlocked laptop) must not enrol its own
+    // authenticator: a recent sign-in or confirmation first (Gamnoid #49)
+    if (!(await this.fresh(req, res, "2fa.setup"))) return;
 
     // A setup that was never confirmed has its secret replaced. Recovery codes are made
     // when the setup is confirmed.
     const secret = generateSecret();
     await this.savePending(em, user.id, record, secret, null);
+    await this.emit("two_factor_setup_started", this.who(req, user.id));
 
     const otpauthUrl = buildOtpAuthUrl(user.email, this.issuer, secret);
     const qrDataUrl = await buildQrDataUrl(otpauthUrl);
@@ -569,7 +900,7 @@ export class TwoFactorPlugin extends Plugin {
       return;
     }
     // Enabling proves the authenticator works: a TOTP code, never a recovery code
-    if (!(await this.checkManageCode(em, String(user.id), record, code, res, false))) {
+    if (!(await this.checkManageCode(req, em, String(user.id), record, code, res, false, "enable"))) {
       return;
     }
 
@@ -577,6 +908,7 @@ export class TwoFactorPlugin extends Plugin {
     record.enabled = true;
     record.recoveryCodes = recovery.stored;
     await em.flush();
+    await this.emit("two_factor_enabled", { ...this.who(req, user.id), via: "settings" });
     // The codes are shown this once: only their hashes are stored
     res.json({ enabled: true, recoveryCodes: recovery.codes });
   }
@@ -607,13 +939,18 @@ export class TwoFactorPlugin extends Plugin {
       fail(res, 400, t("2fa:error.invalid_code"), "invalid_code");
       return;
     }
+    if (!(await this.fresh(req, res, "2fa.disable"))) return;
     // A recovery code works too: the way back for a user whose authenticator is lost
-    if (!(await this.checkManageCode(em, String(user.id), record, code, res, true))) {
+    if (!(await this.checkManageCode(req, em, String(user.id), record, code, res, true, "disable"))) {
       return;
     }
 
     em.remove(record);
     await em.flush();
+    await this.emit("two_factor_disabled", {
+      ...this.who(req, user.id),
+      with: looksLikeRecoveryCode(code) ? "recovery_code" : "totp",
+    });
     res.json({ disabled: true });
   }
 
@@ -638,7 +975,8 @@ export class TwoFactorPlugin extends Plugin {
       fail(res, 400, t("2fa:error.not_enabled"), "not_enabled");
       return;
     }
-    if (!(await this.checkManageCode(em, String(user.id), record, code, res, false))) {
+    if (!(await this.fresh(req, res, "2fa.regenerate"))) return;
+    if (!(await this.checkManageCode(req, em, String(user.id), record, code, res, false, "regenerate"))) {
       return;
     }
     const recovery = this.newRecoveryCodes();
@@ -646,6 +984,7 @@ export class TwoFactorPlugin extends Plugin {
     // New codes replace any still waiting to be saved from sign-in enrolment
     record.pendingRecoveryCodes = null;
     await em.flush();
+    await this.emit("two_factor_recovery_regenerated", this.who(req, user.id));
     res.json({ recoveryCodes: recovery.codes });
   }
 }

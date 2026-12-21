@@ -1,5 +1,51 @@
 # Changelog
 
+## 5.0.0
+
+For KratosJs 5 (`@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` `^5.0.0`). For
+KratosJs 4, stay on `4.x`.
+
+### Action needed
+
+- Upgrade `@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` to `^5.0.0` together with
+  this plugin.
+- **`encryptionKey` is required in production.** `start()` fails without it unless `NODE_ENV`
+  is `development` or `test` (4.x derived a key from the JWT secret, so rotating that secret
+  made every stored TOTP secret unreadable). Set it from an environment variable (32+
+  characters). Existing secrets still open: `previousEncryptionKeys` defaults to the 4.x
+  derived key (a warning at start). Run `twoFactor.reencryptAll()` once (see the README), then
+  set `previousEncryptionKeys: []`. (Gamnoid #14)
+- **Setting up, turning off and replacing recovery codes need a recent sign-in or
+  confirmation** (core's fresh-auth actions `'2fa.setup'`, `'2fa.disable'`,
+  `'2fa.regenerate'`): `403 fresh_auth_required` otherwise. The admin panel asks the user to
+  confirm and retries; API clients call `POST /auth/confirm` first. Tune them in
+  `auth({ freshAuth: { require } })`. (Gamnoid #49)
+- **One attempt budget per user.** Wrong codes on the settings routes, the sign-in step and
+  `POST /auth/confirm` count on core's factor budget for `totp` (`auth({ factorAttempts })`,
+  default 10 per 15 minutes). The settings routes' own limit (5 per 15 minutes in the panel's
+  rate-limit store) is gone. (Gamnoid #38)
+
+### Added
+
+- The `totp` confirm method: users with 2FA confirm with a code (`POST /auth/confirm`,
+  `requireFreshAuth(panel, { methods: ['totp'] })`); a `2fa-totp` sign-in counts as one.
+  Recovery codes are refused for step-up, and the confirm dialog shows no recovery link.
+  (Gamnoid #38)
+- `resetAction({ authorize, reason })`: an admin action that turns a user's 2FA off, with a
+  reason, fresh auth (`'2fa.reset'`), the user's sessions and tokens ended, and a
+  `two_factor_reset` event. (Gamnoid #18)
+- `reencryptAll({ batchSize })`: re-wraps every secret and pending recovery codes under the
+  current key; answers `{ checked, secrets, recoveryCodes, failed }`. (Gamnoid #14)
+- Auth events (core's emitter, typed on `AuthEventMap`): `two_factor_setup_started`,
+  `two_factor_enabled`, `two_factor_disabled`, `two_factor_recovery_regenerated`,
+  `two_factor_recovery_code_used`, `two_factor_failed`, `two_factor_reset`, with actor and
+  user ids, never a secret or a code. (Gamnoid #49)
+
+### Fixed
+
+- Codes are checked through one replay-safe path (`useCode`) on every route and step.
+- A secret no key opens is logged (it failed silently).
+
 ## 4.0.0
 
 For KratosJs 4 (`@maxal_studio/kratosjs` `^4.0.0`). For KratosJs 3, stay on `3.x`.

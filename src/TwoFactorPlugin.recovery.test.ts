@@ -1,4 +1,3 @@
-import { MemoryRateLimitStore } from '@maxal_studio/kratosjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import {
@@ -9,6 +8,7 @@ import {
 } from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 import { encryptSecret } from './secretBox';
+import { fakeAuth } from '../test/fakeAuth';
 
 // Secrets at rest, recovery codes and required enrolment (4.0).
 
@@ -52,15 +52,17 @@ const em = {
 const ctx = { getEm: () => em };
 
 function fakePanel(derived: Buffer = KEY) {
-	const store = new MemoryRateLimitStore();
+	const fake = fakeAuth();
 	routes = {};
 	challenges = {};
 	return new Proxy(
 		{
-			getRateLimitStore: () => store,
+			auth: () => fake.auth,
+			getAuthService: () => fake.auth,
 			getDriverKind: () => 'sql',
 			getEm: () => em,
 			deriveKey: (purpose: string) => (purpose === '2fa-secrets' ? derived : crypto.randomBytes(32)),
+			deriveKeys: (purpose: string) => [purpose === '2fa-secrets' ? derived : crypto.randomBytes(32)],
 			registerAuthChallenge: (provider: any) => {
 				challenges[provider.type] = provider;
 			},
@@ -124,6 +126,33 @@ describe('TOTP secrets are encrypted at rest', () => {
 		);
 		expect(record.secret.startsWith('enc1:')).toBe(true);
 		expect(record.secret).not.toContain(secret);
+	});
+
+	it('opens a secret under the 4.x default key (derived from the auth secret) when encryptionKey is set and previousEncryptionKeys is not', async () => {
+		const own = crypto.randomBytes(32);
+		new TwoFactorPlugin({ encryptionKey: own }).register(fakePanel());
+		const secret = generateSecret();
+		const before = encryptSecret(KEY, USER.id, secret);
+		record = { id: 1, userId: USER.id, secret: before, enabled: true };
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: generateToken(secret) }, ctx)).toBe(
+			true,
+		);
+		// Re-wrapped under the plugin's own key
+		expect(record.secret).not.toBe(before);
+		new TwoFactorPlugin({ encryptionKey: own, previousEncryptionKeys: [] }).register(fakePanel());
+		record.lastUsedStep = null;
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: generateToken(secret) }, ctx)).toBe(
+			true,
+		);
+	});
+
+	it('previousEncryptionKeys: [] turns the 4.x default key off', async () => {
+		new TwoFactorPlugin({ encryptionKey: crypto.randomBytes(32), previousEncryptionKeys: [] }).register(fakePanel());
+		const secret = generateSecret();
+		record = { id: 1, userId: USER.id, secret: encryptSecret(KEY, USER.id, secret), enabled: true };
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: generateToken(secret) }, ctx)).toBe(
+			false,
+		);
 	});
 
 	it('uses the encryptionKey option over the key derived from the JWT secret', async () => {
@@ -203,7 +232,8 @@ describe('recovery codes', () => {
 	it('says how long to wait after too many wrong codes on the settings page', async () => {
 		await enroll();
 		let last: any;
-		for (let i = 0; i < 6; i++) last = await call('post /auth/2fa/recovery-codes', { code: '000000' });
+		// Core's factor budget for totp (10 per 15 minutes by default)
+		for (let i = 0; i < 11; i++) last = await call('post /auth/2fa/recovery-codes', { code: '000000' });
 		expect(last.statusCode).toBe(429);
 		expect(last.body.code).toBe('too_many_attempts');
 		// The block lasts until 15 minutes after the first failure (the message says how long)

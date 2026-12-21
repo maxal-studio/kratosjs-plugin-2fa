@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
-import { MemoryRateLimitStore } from '@maxal_studio/kratosjs';
+import { fakeAuth } from '../test/fakeAuth';
 import { TwoFactorPlugin } from './TwoFactorPlugin';
 import { generateSecret, generateToken } from './totp';
 
@@ -41,14 +41,18 @@ const em = {
 	},
 };
 
-function fakePanel(store = new MemoryRateLimitStore()) {
+let fake = fakeAuth({ max: 5 });
+
+function fakePanel(auth = fake) {
 	routes = {};
 	return new Proxy(
 		{
-			getRateLimitStore: () => store,
+			auth: () => auth.auth,
+			getAuthService: () => auth.auth,
 			getDriverKind: () => 'sql',
 			getEm: () => em,
 			deriveKey: () => KEY,
+			deriveKeys: () => [KEY],
 			getBasePath: () => '/kratosjs/api',
 			registerAuthChallenge: (provider: any) => {
 				if (provider.type === '2fa-totp') challenge = provider;
@@ -81,6 +85,7 @@ const call = async (route: string, body: unknown = {}) => {
 
 beforeEach(() => {
 	record = null;
+	fake = fakeAuth({ max: 5 });
 	new TwoFactorPlugin().register(fakePanel());
 });
 
@@ -152,7 +157,7 @@ describe('codes are single-use and attempts are limited', () => {
 		});
 	});
 
-	it('blocks enable/disable after 5 wrong codes, even with a right one', async () => {
+	it("blocks enable/disable at the end of core's factor budget (5 here), even with a right one", async () => {
 		const secret = generateSecret();
 		record = { id: 1, userId: USER.id, secret, enabled: true };
 		const right = generateToken(secret);
@@ -168,16 +173,16 @@ describe('codes are single-use and attempts are limited', () => {
 		expect(record).not.toBeNull();
 	});
 
-	it('counts wrong enable/disable codes across instances that share the panel store', async () => {
+	it("counts wrong enable/disable codes on core's factor budget, which instances share through the auth store", async () => {
 		const secret = generateSecret();
 		record = { id: 1, userId: USER.id, secret, enabled: true };
 		const right = generateToken(secret);
 		const wrong = right === '000000' ? '111111' : '000000';
-		// Two processes behind a load balancer, one rate-limit store (Redis in production)
-		const store = new MemoryRateLimitStore();
-		new TwoFactorPlugin().register(fakePanel(store));
+		// Two processes behind a load balancer, one auth store (the database in production)
+		const shared = fakeAuth({ max: 5 });
+		new TwoFactorPlugin().register(fakePanel(shared));
 		const first = routes;
-		new TwoFactorPlugin().register(fakePanel(store));
+		new TwoFactorPlugin().register(fakePanel(shared));
 		const second = routes;
 		const on = async (instance: typeof routes, code: string) => {
 			const res = reply();
@@ -189,6 +194,7 @@ describe('codes are single-use and attempts are limited', () => {
 		}
 		expect((await on(second, right)).statusCode).toBe(429);
 		expect(record).not.toBeNull();
+		expect([...shared.counts.keys()]).toEqual([`factor:totp:default:${USER.id}`]);
 	});
 
 	it('answers errors in the panel error shape (message, code), keeping `error` for older clients', async () => {
@@ -202,5 +208,47 @@ describe('codes are single-use and attempts are limited', () => {
 			return call('post /auth/2fa/setup');
 		})();
 		expect(conflict.body).toMatchObject({ code: 'already_enabled' });
+	});
+});
+
+describe('the encryption key (Gamnoid #14)', () => {
+	const env = process.env.NODE_ENV;
+	afterEach(() => {
+		process.env.NODE_ENV = env;
+	});
+
+	it('is required in production: register() refuses to start without one', () => {
+		process.env.NODE_ENV = 'production';
+		expect(() => new TwoFactorPlugin().register(fakePanel())).toThrow(/encryptionKey is required/);
+		expect(() => new TwoFactorPlugin({ encryptionKey: crypto.randomBytes(32) }).register(fakePanel())).not.toThrow();
+	});
+
+	it('refuses a key that is too short at register(), not at the first sign-in', () => {
+		expect(() => new TwoFactorPlugin({ encryptionKey: 'short' }).register(fakePanel())).toThrow(/at least 32/);
+	});
+
+	it('may be left out in development and tests (derived from the auth secret)', () => {
+		for (const name of ['development', 'test']) {
+			process.env.NODE_ENV = name;
+			expect(() => new TwoFactorPlugin().register(fakePanel())).not.toThrow();
+		}
+	});
+});
+
+describe('fresh auth on the settings routes (Gamnoid #49)', () => {
+	it('answers 403 on setup, disable and regenerate when the session is not fresh, and saves nothing', async () => {
+		fake.state.stale = true;
+		const setup = await call('post /auth/2fa/setup');
+		expect(setup.statusCode).toBe(403);
+		expect(setup.body).toMatchObject({ code: 'fresh_auth_required' });
+		expect(record).toBeNull();
+
+		const secret = generateSecret();
+		record = { id: 1, userId: USER.id, secret, enabled: true };
+		expect((await call('post /auth/2fa/disable', { code: generateToken(secret) })).statusCode).toBe(403);
+		expect((await call('post /auth/2fa/recovery-codes', { code: generateToken(secret) })).statusCode).toBe(403);
+		expect(record).not.toBeNull();
+		// The code was not used up by the refused request
+		expect(record.lastUsedStep ?? null).toBeNull();
 	});
 });

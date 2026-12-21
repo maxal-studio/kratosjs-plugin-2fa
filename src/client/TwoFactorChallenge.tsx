@@ -7,8 +7,12 @@ import { StepOver, isStepOver } from './StepOver';
  * Login challenge UI for TOTP 2FA. Rendered by the host LoginPage when the server returns a
  * `2fa-totp` challenge. Submits `{ code }` back to `/auth/challenge` via `onSubmit`: a
  * 6-digit code, or a one-time recovery code when the authenticator is not at hand.
+ *
+ * The admin's step-up dialog (core's `FreshAuthDialog`, the `totp` confirm method) renders
+ * the same component without `data`: there a recovery code is refused, so it is not offered.
  */
-export function TwoFactorChallenge({ onSubmit, onCancel, error, errorCode, submitting }: AuthChallengeProps) {
+export function TwoFactorChallenge({ data, onSubmit, onCancel, error, errorCode, submitting }: AuthChallengeProps) {
+	const allowRecovery = (data as { recovery?: unknown } | undefined)?.recovery === true;
 	const { t } = useTranslation();
 	const [code, setCode] = useState('');
 	const [recovery, setRecovery] = useState(false);
@@ -71,9 +75,11 @@ export function TwoFactorChallenge({ onSubmit, onCancel, error, errorCode, submi
 				{t('2fa:challenge.verify')}
 			</Button>
 
-			<Button type="button" variant="ghost" onClick={toggle} className="w-full">
-				{recovery ? t('2fa:challenge.use_app') : t('2fa:challenge.use_recovery')}
-			</Button>
+			{allowRecovery && (
+				<Button type="button" variant="ghost" onClick={toggle} className="w-full">
+					{recovery ? t('2fa:challenge.use_app') : t('2fa:challenge.use_recovery')}
+				</Button>
+			)}
 
 			<Button type="button" variant="ghost" onClick={onCancel} className="w-full">
 				{t('2fa:challenge.back')}

@@ -11,6 +11,15 @@ const en = {
 	'error.already_enabled':
 		'Two-factor authentication is already on. Turn it off with a code before setting it up again.',
 	'error.not_enabled': 'Two-factor authentication is off.',
+	// Admin reset action on the user resource (resetAction)
+	'reset.label': 'Reset two-factor',
+	'reset.heading': 'Reset two-factor authentication',
+	'reset.description':
+		'This removes the user’s authenticator and recovery codes and signs them out everywhere. If two-factor is required, they set it up again at their next sign-in.',
+	'reset.reason': 'Reason',
+	'reset.reason_required': 'Give a reason for the reset.',
+	'reset.not_allowed': 'You may not reset two-factor authentication for this user.',
+	'reset.done': '{count, plural, =0 {No two-factor authentication to reset.} one {Two-factor authentication reset.} other {Two-factor authentication reset for # users.}}',
 	// Front end
 	// Sign-in code step
 	'challenge.code_label': 'Authentication code',

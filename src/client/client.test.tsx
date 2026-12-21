@@ -54,9 +54,15 @@ describe('sign-in code step', () => {
 	});
 
 	it('moves the focus to the recovery-code field when switching', () => {
-		wrap(<TwoFactorChallenge {...props()} />);
+		wrap(<TwoFactorChallenge {...props()} data={{ recovery: true }} />);
 		fireEvent.click(screen.getByRole('button', { name: en['challenge.use_recovery'] }));
 		expect(document.activeElement).toBe(field('Recovery code'));
+	});
+
+	it('offers no recovery code in the step-up dialog (rendered without data: recovery codes are refused there)', () => {
+		wrap(<TwoFactorChallenge {...props()} />);
+		expect(screen.queryByRole('button', { name: en['challenge.use_recovery'] })).toBeNull();
+		expect(field('Authentication code')).toBeTruthy();
 	});
 
 	it('shows a refused code at the field and focuses it, until the user types', () => {

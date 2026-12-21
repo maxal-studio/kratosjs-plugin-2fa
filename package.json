@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-2fa",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "description": "Two-factor authentication (Google Authenticator / TOTP) for KratosJs panels",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",
@@ -43,8 +43,8 @@
     "qrcode": "^1.5.4"
   },
   "peerDependencies": {
-    "@maxal_studio/kratosjs": "^4.0.0",
-    "@maxal_studio/kratosjs-react": "^4.0.0",
+    "@maxal_studio/kratosjs": "^5.0.0",
+    "@maxal_studio/kratosjs-react": "^5.0.0",
     "@mikro-orm/core": "^7.0.0",
     "@mikro-orm/migrations": "^7.1.5",
     "react": "^19.0.0"

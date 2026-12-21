@@ -12,6 +12,15 @@ const sq = {
 	'error.already_enabled':
 		'Autentifikimi me dy faktorë është tashmë aktiv. Çaktivizojeni me një kod para se ta konfiguroni sërish.',
 	'error.not_enabled': 'Autentifikimi me dy faktorë nuk është aktiv.',
+	// Admin reset action on the user resource (resetAction)
+	'reset.label': 'Rivendos dy faktorët',
+	'reset.heading': 'Rivendosni autentifikimin me dy faktorë',
+	'reset.description':
+		'Kjo heq aplikacionin e autentifikimit dhe kodet e rikuperimit të përdoruesit dhe e nxjerr nga të gjitha hyrjet. Nëse dy faktorët janë të detyrueshëm, i konfiguron sërish në hyrjen e ardhshme.',
+	'reset.reason': 'Arsyeja',
+	'reset.reason_required': 'Jepni një arsye për rivendosjen.',
+	'reset.not_allowed': 'Nuk mund të rivendosni autentifikimin me dy faktorë për këtë përdorues.',
+	'reset.done': '{count, plural, =0 {Nuk ka autentifikim me dy faktorë për të rivendosur.} one {Autentifikimi me dy faktorë u rivendos.} other {Autentifikimi me dy faktorë u rivendos për # përdorues.}}',
 	// Front end
 	'challenge.code_label': 'Kodi i autentifikimit',
 	'challenge.hint': 'Shkruani kodin 6-shifror nga aplikacioni juaj i autentifikimit.',

@@ -33,10 +33,12 @@ panel
 	.auth({
 		/* ...your auth config... */
 	})
-	.plugins([new TwoFactorPlugin({ issuer: 'My App' })]);
+	.plugins([new TwoFactorPlugin({ issuer: 'My App', encryptionKey: process.env.TWO_FACTOR_KEY })]);
 ```
 
 `issuer` is the label shown in the user's authenticator app (defaults to `KratosJs`).
+`encryptionKey` (32+ characters) is **required** unless `NODE_ENV` is `development` or `test`:
+`start()` fails without it (see [Secrets at rest](#secrets-at-rest)).
 
 On a SQL driver the plugin registers its migration automatically; the `user_two_factor`
 table is created on start, on MySQL, MariaDB, PostgreSQL or SQLite. The migrations can run
@@ -70,12 +72,15 @@ new TwoFactorPlugin({
 ```
 
 - **`issuer`** (default `'KratosJs'`): the name shown for the account in authenticator apps.
-- **`encryptionKey`**: the key that encrypts TOTP secrets at rest. A `Buffer` of 32 bytes or a
-  string of at least 32 characters. Defaults to a key derived from the JWT secret
-  (`panel.deriveKey('2fa-secrets')`).
+- **`encryptionKey`** (required in production): the key that encrypts TOTP secrets at rest. A
+  `Buffer` of 32 bytes or a string of at least 32 characters. Only when `NODE_ENV` is
+  `development` or `test` may it be left out: then a key derived from the auth secret
+  (`panel.deriveKey('2fa-secrets')`) is used.
 - **`previousEncryptionKeys`**: keys secrets may still be encrypted with after you change
   `encryptionKey`. A secret opened with one is re-encrypted with the current key the next
-  time it is used.
+  time it is used, or all at once by `reencryptAll()`. Default: the key derived from the auth
+  secret (the 4.x default, with a warning at start), so an upgrade keeps working; run
+  `reencryptAll()` once, then set `previousEncryptionKeys: []`.
 - **`required`** (default `false`): users who must use 2FA. `true` for everyone, or a function
   `(user) => boolean | Promise<boolean>`. A user who must and hasn't set it up does so at sign-in,
   after the password, in two steps of 30 minutes each: `2fa-enroll` (QR code, a link that opens
@@ -95,15 +100,38 @@ way back when the authenticator is lost: one code to sign in, another to turn 2F
 set it up again). The settings page shows how many are left and replaces them, with a current
 code (the old ones stop working).
 
-If a user has lost both the authenticator and the codes, turn their 2FA off from your own code
-after checking who asks, for example in an admin action:
+If a user has lost both the authenticator and the codes, turn their 2FA off after checking who
+asks. The plugin has a ready admin action for it, for the users resource:
 
 ```ts
-const twoFactor = new TwoFactorPlugin();
+const twoFactor = new TwoFactorPlugin({ encryptionKey: process.env.TWO_FACTOR_KEY });
 panel.plugins([twoFactor]);
-// ...
-await twoFactor.reset(userId); // true when the user had 2FA
+
+const resetTwoFactor = twoFactor.resetAction({
+	// Who may reset (core has no "super admin": the permissions plugin's isSuperAdmin, a role check, …)
+	authorize: (user) => isSuperAdmin(user),
+	reason: true, // default: a reason is asked for and logged
+});
+
+class UserResource extends BaseResource {
+	static table() {
+		return TableBuilder.make().columns([/* … */]).actions([resetTwoFactor]);
+	}
+	// Core runs the handlers that actions() returns
+	static actions() {
+		return { [resetTwoFactor.getName()]: resetTwoFactor.getHandler()! };
+	}
+}
 ```
+
+The action is offered only to users `authorize` allows (and checked again when it runs:
+`403` otherwise).
+
+The action needs a recent sign-in or confirmation (core's fresh-auth action `'2fa.reset'`), asks
+for a reason, turns the user's 2FA off, ends their sessions and tokens
+(`panel.auth().revokeSessions`), and emits the `two_factor_reset` auth event (actor, user,
+reason; the logging plugin stores it). From your own code: `await twoFactor.reset(userId)`
+(`true` when the user had 2FA; no sessions are ended, no event).
 
 ## Routes
 
@@ -119,7 +147,15 @@ All under the panel's base path, for the signed-in user only:
 
 Errors use the panel's shape `{ message, code, requestId }`; `code` is one of
 `auth_required`, `code_required`, `run_setup`, `invalid_code`, `invalid_recovery_code` (a
-recovery code that is wrong or used), `already_enabled`, `not_enabled` or `too_many_attempts`.
+recovery code that is wrong or used), `already_enabled`, `not_enabled`, `too_many_attempts` or
+`fresh_auth_required` (see Security). The routes take JSON bodies only (core answers `415` to a
+form post).
+
+`POST /auth/2fa/setup`, `/disable` and `/recovery-codes` need a recent sign-in or confirmation
+(core's fresh-auth actions `'2fa.setup'`, `'2fa.disable'`, `'2fa.regenerate'`, 5 minutes by
+default): without one they answer `403 fresh_auth_required` and the admin panel asks the user to
+confirm, then sends the request again. Tune or turn them off in
+`auth({ freshAuth: { require: { '2fa.setup': … } } })`.
 
 Sign-in steps (answered at the panel's `POST /auth/challenge`):
 
@@ -129,22 +165,46 @@ Sign-in steps (answered at the panel's `POST /auth/challenge`):
 | `2fa-enroll`         | `required`, not set up (30 minutes)             | `{ code }`               |
 | `2fa-recovery-codes` | right after `2fa-enroll`, until saved (30 min.) | `{ acknowledged: true }` |
 
+## Confirming with a code (step-up)
+
+The plugin registers the confirm method **`totp`** with core: a user with 2FA on can confirm who
+they are with a code from the authenticator (`POST /auth/confirm { method: 'totp', payload: {
+code } }`; the admin panel's confirm dialog shows the code field). A route can ask for it:
+
+```ts
+import { requireFreshAuth } from '@maxal_studio/kratosjs';
+
+panel.route('post', '/payouts', requireFreshAuth(panel, { within: '5m', methods: ['totp'] }), handler);
+```
+
+A sign-in that passed the `2fa-totp` step counts as a `totp` confirmation. **Recovery codes are
+refused for step-up**: they work at sign-in and to turn 2FA off only (the dialog shows no
+recovery link).
+
+## Auth events
+
+The settings routes and the reset action emit auth events through core's emitter
+(`panel.auth().on(name, listener)`), with `userSource`, `userId`, `actorId` (who acted), `ip`,
+`factor: 'totp'`; never a secret or a code: `two_factor_setup_started`, `two_factor_enabled`
+(`via: 'settings' | 'sign_in'`), `two_factor_disabled` (`with: 'totp' | 'recovery_code'`),
+`two_factor_recovery_regenerated`, `two_factor_recovery_code_used` (`left`),
+`two_factor_failed` (`operation`, `reason`) and `two_factor_reset` (`reason`,
+`sessionsRevoked`, `tokensRevoked`). Their types are added to core's `AuthEventMap`.
+
 ## Security
 
-- The code step uses KratosJs auth challenges, so failed codes count against
-  `panel.auth({ challengeAttempts })`: by default 5 wrong codes per challenge (then the
-  password again) and 10 per user in 15 minutes. Recovery codes count the same way.
+- Every wrong code counts on **one budget per user**: core's factor budget for `totp`
+  (`auth({ factorAttempts })`, default 10 per 15 minutes), shared by the sign-in step, `POST
+  /auth/confirm` and the settings routes. When it is spent, each of them refuses (`429` with
+  `Retry-After` on the settings routes), even with the right code. Sign-in challenges also keep
+  core's per-challenge limit (`challengeAttempts`, 5 wrong codes, then the password again).
+  The counts live in the auth store's counters: with several instances, use a shared store.
 - Turning 2FA off needs a current code or a recovery code. Enabling and replacing the recovery
   codes need a code from the authenticator.
 - Each code is accepted **once** (sign-in, enable, disable): the time step of the last
   accepted code is stored in `user_two_factor.last_used_step`, so an observed or reused code
   is refused. Right after enabling 2FA, the code that enabled it is used up: signing in or
   disabling within the same 30-second step needs the next code.
-- Enable, disable and replacing the recovery codes allow 5 wrong codes per user in 15 minutes,
-  then answer `429` with `Retry-After` (the seconds left of the block) and the wait in the
-  message. These counts, and the sign-in step's (core's `challengeAttempts`), live in the
-  panel's rate-limit store: with several instances, give the panel a shared one
-  (`panel.http({ rateLimitStore })`, e.g. Redis), or each instance allows the full limit.
 - While 2FA is on, `POST /auth/2fa/setup` answers `409`: a new secret can only be set up after
   turning 2FA off, so a stolen session cannot replace the user's authenticator.
 
@@ -155,11 +215,27 @@ Sign-in steps (answered at the panel's `POST /auth/challenge`):
   text) are still read, and encrypted the next time they are used.
 - Recovery codes are stored as SHA-256 hashes only. Each has 80 random bits, too many to
   brute-force from a leaked hash.
-- **Set `encryptionKey` in production** (from an environment variable, not in code). Without it
-  the key is derived from the JWT secret, and changing the JWT secret makes every stored secret
-  unreadable: those users can't sign in until you `reset()` them. To change `encryptionKey`,
-  move the old one to `previousEncryptionKeys`. To move from the derived default to your own
-  key, keep the JWT secret unchanged until every user has signed in once, or `reset()` the rest.
+- **`encryptionKey` is required in production** (from an environment variable, not in code):
+  `start()` fails without it unless `NODE_ENV` is `development` or `test`. A key derived from
+  the auth secret would make every stored secret unreadable when that secret changes.
+- To change `encryptionKey`, move the old one to `previousEncryptionKeys` and run
+  `reencryptAll()` once.
+- **Upgrading from 4.x** (secrets under the key derived from the auth secret): set
+  `encryptionKey`; `previousEncryptionKeys` defaults to the derived key, so every secret still
+  opens (a warning at start says so). Then re-encrypt every row once, for example in a script
+  that starts the panel without listening:
+
+  ```ts
+  const twoFactor = new TwoFactorPlugin({ encryptionKey: process.env.TWO_FACTOR_KEY });
+  // build the panel as in your app, then:
+  await panel.start(0);
+  console.log(await twoFactor.reencryptAll()); // { checked, secrets, recoveryCodes, failed }
+  await panel.stop();
+  ```
+
+  It re-wraps secrets and pending recovery codes (a set-up not confirmed yet) in batches;
+  `failed` counts rows no key opens (those users need `reset()`). Once `failed` is 0, set
+  `previousEncryptionKeys: []`: the auth secret alone then opens nothing.
 
 ## License
 

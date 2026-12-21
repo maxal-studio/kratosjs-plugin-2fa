@@ -1,5 +1,17 @@
-export { TwoFactorPlugin, TWO_FACTOR_CHALLENGE_TYPE, TWO_FACTOR_ENROLL_CHALLENGE_TYPE } from './TwoFactorPlugin';
-export type { TwoFactorPluginOptions } from './TwoFactorPlugin';
+export {
+	TwoFactorPlugin,
+	TWO_FACTOR_CHALLENGE_TYPE,
+	TWO_FACTOR_ENROLL_CHALLENGE_TYPE,
+	TWO_FACTOR_RECOVERY_CODES_CHALLENGE_TYPE,
+	TWO_FACTOR_FACTOR,
+} from './TwoFactorPlugin';
+export type {
+	TwoFactorPluginOptions,
+	TwoFactorResetActionOptions,
+	ReencryptResult,
+	TwoFactorEventBase,
+	TwoFactorOperation,
+} from './TwoFactorPlugin';
 export { TwoFactorPage } from './TwoFactorPage';
 export { TwoFactorSetupBlock } from './TwoFactorSetupBlock';
 export { createUserTwoFactorEntity } from './entities/UserTwoFactor';
