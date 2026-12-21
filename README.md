@@ -125,7 +125,10 @@ class UserResource extends BaseResource {
 ```
 
 The action is offered only to users `authorize` allows (and checked again when it runs:
-`403` otherwise).
+`403` otherwise), and never on the admin's own row: their own 2FA is turned off on the 2FA page,
+with a code (a reset of one's own row would let a session made fresh by the password alone
+remove the second factor). Its texts are translated when the table is served, so it may be made
+at module scope as above.
 
 The action needs a recent sign-in or confirmation (core's fresh-auth action `'2fa.reset'`), asks
 for a reason, turns the user's 2FA off, ends their sessions and tokens
@@ -155,7 +158,10 @@ form post).
 (core's fresh-auth actions `'2fa.setup'`, `'2fa.disable'`, `'2fa.regenerate'`, 5 minutes by
 default): without one they answer `403 fresh_auth_required` and the admin panel asks the user to
 confirm, then sends the request again. Tune or turn them off in
-`auth({ freshAuth: { require: { '2fa.setup': … } } })`.
+`auth({ freshAuth: { require: { '2fa.setup': … } } })`. A refused request uses up nothing: its
+code still works. When the user confirmed in that dialog with the same TOTP code, the retried
+`/disable` or `/recovery-codes` accepts it (once used, a code is refused everywhere else,
+including by another session).
 
 Sign-in steps (answered at the panel's `POST /auth/challenge`):
 
@@ -177,9 +183,10 @@ import { requireFreshAuth } from '@maxal_studio/kratosjs';
 panel.route('post', '/payouts', requireFreshAuth(panel, { within: '5m', methods: ['totp'] }), handler);
 ```
 
-A sign-in that passed the `2fa-totp` step counts as a `totp` confirmation. **Recovery codes are
-refused for step-up**: they work at sign-in and to turn 2FA off only (the dialog shows no
-recovery link).
+A sign-in that passed the `2fa-totp` step counts as a `totp` confirmation (with KratosJs 5.0.0
+also one that passed it with a recovery code: core stamps the step, not how it was answered).
+**Recovery codes are refused for step-up**: they work at sign-in and to turn 2FA off only (the
+dialog shows no recovery link).
 
 ## Auth events
 

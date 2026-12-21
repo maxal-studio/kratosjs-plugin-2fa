@@ -13,7 +13,7 @@ KratosJs 4, stay on `4.x`.
   is `development` or `test` (4.x derived a key from the JWT secret, so rotating that secret
   made every stored TOTP secret unreadable). Set it from an environment variable (32+
   characters). Existing secrets still open: `previousEncryptionKeys` defaults to the 4.x
-  derived key (a warning at start). Run `twoFactor.reencryptAll()` once (see the README), then
+  derived key (a warning at the first 2FA use). Run `twoFactor.reencryptAll()` once (see the README), then
   set `previousEncryptionKeys: []`. (Gamnoid #14)
 - **Setting up, turning off and replacing recovery codes need a recent sign-in or
   confirmation** (core's fresh-auth actions `'2fa.setup'`, `'2fa.disable'`,
@@ -45,6 +45,11 @@ KratosJs 4, stay on `4.x`.
 
 - Codes are checked through one replay-safe path (`useCode`) on every route and step.
 - A secret no key opens is logged (it failed silently).
+- The reset action is never offered on (and refuses) the admin's own row: one's own 2FA is
+  turned off with a code. Its labels are translated when the table is served (made at module
+  scope, they showed the bare keys).
+- After the admin's confirm dialog, a `/disable` or `/recovery-codes` request sent again with the
+  TOTP code the user just confirmed with is accepted (the code was refused as used).
 
 ## 4.0.0
 

@@ -20,6 +20,7 @@ const sq = {
 	'reset.reason': 'Arsyeja',
 	'reset.reason_required': 'Jepni një arsye për rivendosjen.',
 	'reset.not_allowed': 'Nuk mund të rivendosni autentifikimin me dy faktorë për këtë përdorues.',
+	'reset.own': 'Çaktivizoni autentifikimin tuaj me dy faktorë te faqja Autentifikimi me dy faktorë, me një kod.',
 	'reset.done': '{count, plural, =0 {Nuk ka autentifikim me dy faktorë për të rivendosur.} one {Autentifikimi me dy faktorë u rivendos.} other {Autentifikimi me dy faktorë u rivendos për # përdorues.}}',
 	// Front end
 	'challenge.code_label': 'Kodi i autentifikimit',

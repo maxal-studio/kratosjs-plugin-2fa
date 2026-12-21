@@ -19,6 +19,7 @@ const en = {
 	'reset.reason': 'Reason',
 	'reset.reason_required': 'Give a reason for the reset.',
 	'reset.not_allowed': 'You may not reset two-factor authentication for this user.',
+	'reset.own': 'Turn off your own two-factor authentication on the Two-factor authentication page, with a code.',
 	'reset.done': '{count, plural, =0 {No two-factor authentication to reset.} one {Two-factor authentication reset.} other {Two-factor authentication reset for # users.}}',
 	// Front end
 	// Sign-in code step

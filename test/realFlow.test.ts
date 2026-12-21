@@ -292,7 +292,9 @@ describe('the reset admin action (Gamnoid #18)', () => {
 	beforeAll(async () => {
 		admin = await startPanel({
 			configure: (panel, plugin) => {
-				const resetTwoFactor = plugin.resetAction({ authorize: user => (user as any).email === 'root@example.com' });
+				const resetTwoFactor = plugin.resetAction({
+					authorize: user => ['root@example.com', 'self@example.com'].includes((user as any).email),
+				});
 				class UserResource extends BaseResource {
 					static slug = 'users';
 					static entity = 'User';
@@ -383,5 +385,83 @@ describe('the reset admin action (Gamnoid #18)', () => {
 		const rootSchema = await root.get<any>('/users/schema/table');
 		const names = (body: any) => JSON.stringify(body);
 		expect(names(rootSchema.body)).toContain('reset-2fa');
+		// Hidden per row: on every row for staff; on the root's own row for the root
+		const staffRows = (await staff.post<any>('/users/list', {})).body.data;
+		expect(staffRows.length).toBeGreaterThan(1);
+		for (const row of staffRows) expect(row.__actions['reset-2fa'].visible).toBe(false);
+		const rootRows = (await root.post<any>('/users/list', {})).body.data;
+		for (const row of rootRows) {
+			expect(row.__actions['reset-2fa'].visible).toBe(row.id !== rootId);
+		}
+	});
+
+	it("refuses to reset the actor's own 2FA (that is disable, which needs a code)", async () => {
+		const self = await enrolled('self@example.com', 'self-password-1');
+		const before = await self.client.get<any>('/auth/2fa/status');
+		expect(before.body.enabled).toBe(true);
+		// An admin allowed to reset (fresh after the sign-in) tries their own row
+		const refused = await reset(self.client, self.id, 'my phone');
+		// Hidden on one's own row, so core refuses it (403) before the handler's own check
+		expect(refused.status).toBe(403);
+		// The handler refuses it too (an app that calls it some other way)
+		const handler = admin.plugin.resetAction({ authorize: () => true }).getHandler()!;
+		await expect(
+			handler({ request: { auth: {} }, user: { id: self.id }, records: [{ id: self.id }], formData: { reason: 'x' } } as any),
+		).rejects.toMatchObject({ status: 403, code: 'own_two_factor' });
+		expect((await self.client.get<any>('/auth/2fa/status')).body.enabled).toBe(true);
+	});
+});
+
+describe('review: step-up and settings codes, replay across routes', () => {
+	it('a code that signed in does not confirm again (replay across sign-in and /auth/confirm)', async () => {
+		const { secret } = await enrol('replay@example.com', 'replay-password-1');
+		nextStep();
+		const code = generateToken(secret);
+		const client = app.client();
+		await client.login({ email: 'replay@example.com', password: 'replay-password-1' });
+		expect((await client.post('/auth/challenge', { type: '2fa-totp', payload: { code } })).status).toBe(200);
+		const other = app.client();
+		await other.login({ email: 'replay@example.com', password: 'replay-password-1' });
+		// A second sign-in and a step-up with the same code are both refused
+		expect((await other.post('/auth/challenge', { type: '2fa-totp', payload: { code } })).status).toBe(401);
+	});
+
+	it('disable after the step-up dialog confirmed with the same TOTP code (403, confirm, retry)', async () => {
+		const { id, secret } = await enrol('retry@example.com', 'retry-password-1');
+		const stale = await app.as(id);
+		nextStep();
+		const code = generateToken(secret);
+		// What the admin client does: the 403 opens the confirm dialog, then the request is sent again
+		const first = await stale.post<any>('/auth/2fa/disable', { code });
+		expect(first.status).toBe(403);
+		expect(first.body.code).toBe('fresh_auth_required');
+		expect((await stale.post('/auth/confirm', { method: 'totp', payload: { code } })).status).toBe(200);
+		const retry = await stale.post<any>('/auth/2fa/disable', { code });
+		expect(retry.status).toBe(200);
+		expect(retry.body).toEqual({ disabled: true });
+	});
+
+	it('regenerate after a TOTP step-up with the same code', async () => {
+		const { id, secret } = await enrol('regen@example.com', 'regen-password-1');
+		const stale = await app.as(id);
+		nextStep();
+		const code = generateToken(secret);
+		expect((await stale.post('/auth/2fa/recovery-codes', { code })).status).toBe(403);
+		expect((await stale.post('/auth/confirm', { method: 'totp', payload: { code } })).status).toBe(200);
+		expect((await stale.post('/auth/2fa/recovery-codes', { code })).status).toBe(200);
+	});
+
+	it('another session cannot reuse the code another session confirmed with', async () => {
+		const { id, secret } = await enrol('thief@example.com', 'thief-password-1');
+		nextStep();
+		const code = generateToken(secret);
+		const owner = await app.as(id);
+		expect((await owner.post('/auth/confirm', { method: 'totp', payload: { code } })).status).toBe(200);
+		// A session made fresh by the password (a stolen session whose password is known)
+		const thief = await app.as(id);
+		expect((await thief.post('/auth/confirm', { method: 'password', payload: { password: 'thief-password-1' } })).status).toBe(200);
+		const refused = await thief.post<any>('/auth/2fa/disable', { code });
+		expect(refused.status).toBe(400);
+		expect(refused.body.code).toBe('invalid_code');
 	});
 });

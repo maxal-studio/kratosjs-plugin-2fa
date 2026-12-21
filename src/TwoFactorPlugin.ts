@@ -160,6 +160,30 @@ export interface ReencryptResult {
 }
 
 /**
+ * The reset action. Its texts are translated when the table schema is served (the request's
+ * locale), not when the action is made: apps make it at module scope, before the plugin has
+ * registered its translations.
+ */
+class ResetTwoFactorAction extends Action {
+  constructor(
+    name: string,
+    private readonly reasonForm?: () => FormBuilder,
+  ) {
+    super(name);
+  }
+
+  toJSON(): ReturnType<Action["toJSON"]> {
+    return {
+      ...super.toJSON(),
+      label: t("2fa:reset.label"),
+      modalHeading: t("2fa:reset.heading"),
+      modalDescription: t("2fa:reset.description"),
+      ...(this.reasonForm ? { form: this.reasonForm().toJSON() } : {}),
+    };
+  }
+}
+
+/**
  * TwoFactorPlugin — adds TOTP (Google Authenticator) 2FA to the login flow using only the
  * public auth-extension surface: it registers a single `AuthChallengeProvider` and a few
  * authenticated enrollment routes. Nothing in core knows about 2FA.
@@ -406,26 +430,30 @@ export class TwoFactorPlugin extends Plugin {
       throw new Error("[kratosjs-plugin-2fa] resetAction() needs { authorize: (user, record) => boolean }.");
     }
     const askReason = options.reason !== false;
-    const action = Action.make(options.name ?? "reset-2fa")
-      .label(t("2fa:reset.label"))
+    const reasonForm = () =>
+      FormBuilder.make().schema([Textarea.make("reason").label(t("2fa:reset.reason")).required()]);
+    // One's own 2FA is turned off on the 2FA page, with a code: a reset of one's own row would
+    // let a session made fresh by the password alone remove the second factor
+    const isSelf = (actor: AuthUser, record: any) =>
+      record != null && String(record.id ?? record._id) === String(actor.id);
+    const action = new ResetTwoFactorAction(options.name ?? "reset-2fa", askReason ? reasonForm : undefined)
       .icon("ShieldOff")
       .color("danger")
       .requiresConfirmation()
-      .modalHeading(t("2fa:reset.heading"))
-      .modalDescription(t("2fa:reset.description"))
       .writes()
-      .visible(async ({ user, record }) => !!user && (await options.authorize(user, record)));
-    if (askReason) {
-      action.form(
-        FormBuilder.make().schema([Textarea.make("reason").label(t("2fa:reset.reason")).required()]),
+      .visible(
+        async ({ user, record }) => !!user && !isSelf(user, record) && (await options.authorize(user, record)),
       );
-    }
+    if (askReason) action.form(reasonForm());
     return action.action(async (data: any) => {
       const req: KratosRequest | undefined = data?.request;
       const actor: AuthUser | undefined = data?.user;
       const records: any[] = Array.isArray(data?.records) ? data.records : [];
       if (!req || !actor) throw new HttpError(401, t("2fa:error.auth_required"), { code: "auth_required" });
       for (const record of records) {
+        if (isSelf(actor, record)) {
+          throw new HttpError(403, t("2fa:reset.own"), { code: "own_two_factor" });
+        }
         if (!(await options.authorize(actor, record))) {
           throw new HttpError(403, t("2fa:reset.not_allowed"), { code: "not_allowed" });
         }
@@ -747,14 +775,15 @@ export class TwoFactorPlugin extends Plugin {
     em: EntityManager,
     record: IUserTwoFactor,
     code: string,
-    { recovery }: { recovery: boolean },
+    { recovery, confirmedAt }: { recovery: boolean; confirmedAt?: number },
   ): Promise<boolean> {
     if (looksLikeRecoveryCode(code)) {
       return recovery && record.enabled === true && this.useRecoveryCode(em, record, code);
     }
     const secret = await this.openSecret(em, record);
     if (secret === null) return false;
-    const step = matchStep(code.trim(), secret);
+    const now = Date.now();
+    const step = matchStep(code.trim(), secret, now);
     if (step === null) return false;
     const claimed = await em.nativeUpdate(
       this.entity,
@@ -764,9 +793,19 @@ export class TwoFactorPlugin extends Plugin {
       } as any,
       { lastUsedStep: step } as any,
     );
-    if (claimed !== 1) return false;
-    record.lastUsedStep = step;
-    return true;
+    if (claimed === 1) {
+      record.lastUsedStep = step;
+      return true;
+    }
+    // The admin's step-up dialog: a settings request answered 403, the user confirmed with
+    // this very code (POST /auth/confirm claimed its step), and the request is sent again.
+    // This session's own TOTP confirmation, made in this code's time step, proves the same
+    // code: accept it without claiming the step again. Another session has no such stamp.
+    if (typeof confirmedAt === "number" && record.lastUsedStep === step) {
+      const confirmedStep = Math.floor(confirmedAt / 1000 / 30);
+      if (Math.abs(confirmedStep - step) <= 1 && confirmedAt <= now && now - confirmedAt <= 90_000) return true;
+    }
+    return false;
   }
 
   /**
@@ -803,7 +842,10 @@ export class TwoFactorPlugin extends Plugin {
       );
       return false;
     }
-    if (!(await this.useCode(em, record, code, { recovery }))) {
+    // Only where fresh auth was checked first (disable, regenerate): the session's own TOTP
+    // confirmation may vouch for the code it was made with
+    const confirmedAt = operation === "enable" ? undefined : req.auth?.session?.confirmations?.[TWO_FACTOR_FACTOR];
+    if (!(await this.useCode(em, record, code, { recovery, confirmedAt }))) {
       await factors.failed(TWO_FACTOR_FACTOR, userSource, userId);
       // Someone typing a recovery code may have no phone: don't send them to the app
       const reason = recovery && looksLikeRecoveryCode(code) ? "invalid_recovery_code" : "invalid_code";
