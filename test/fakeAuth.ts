@@ -37,6 +37,19 @@ export function fakeAuth(options: { max?: number } = {}) {
 					counts.set(k, next);
 					return next.count >= max ? wait(next.resetAt) : null;
 				},
+				// Core 5.0's reserve: count first (count > max refuses), so a wrong answer needs no `failed`
+				reserve: async (m: string, s: string, id: string) => {
+					const k = key(m, s, id);
+					const e = counts.get(k);
+					const next =
+						e && e.resetAt > Date.now() ? { ...e, count: e.count + 1 } : { count: 1, resetAt: Date.now() + 900_000 };
+					counts.set(k, next);
+					return next.count > max ? wait(next.resetAt) : null;
+				},
+				release: async (m: string, s: string, id: string) => {
+					const e = counts.get(key(m, s, id));
+					if (e) e.count = Math.max(0, e.count - 1);
+				},
 				succeeded: async (m: string, s: string, id: string) => void counts.delete(key(m, s, id)),
 			},
 			events: { emit: async (name: string, payload: any) => void events.push({ name, payload }) },

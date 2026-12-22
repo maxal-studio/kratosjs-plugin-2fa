@@ -262,6 +262,9 @@ export class TwoFactorPlugin extends Plugin {
             ...this.who(ctx.req, user.id, ctx.userSource),
             left: this.recoveryHashes(record).length,
           });
+          // A recovery code is the way back in, not a TOTP code: core stamps the session
+          // `recovery`, so `requireFreshAuth({ methods: ['totp'] })` still asks for a code
+          return { passed: true, confirms: "recovery" };
         }
         return ok;
       },
@@ -827,7 +830,9 @@ export class TwoFactorPlugin extends Plugin {
     const factors = this.panel.auth().factors;
     const userSource = req.auth?.userSource ?? this.panelUserSource();
     const who = this.who(req, userId, userSource);
-    const blocked = await factors.blocked(TWO_FACTOR_FACTOR, userSource, userId);
+    // Reserved before the check (one atomic count, core 5.0): parallel wrong codes can't
+    // each find the budget open. A wrong code needs nothing more; a right one clears it.
+    const blocked = await factors.reserve(TWO_FACTOR_FACTOR, userSource, userId);
     if (blocked !== null) {
       const retryAfter = Math.ceil(blocked);
       await this.emit("two_factor_failed", { ...who, operation, reason: "rate_limited" });
@@ -846,7 +851,6 @@ export class TwoFactorPlugin extends Plugin {
     // confirmation may vouch for the code it was made with
     const confirmedAt = operation === "enable" ? undefined : req.auth?.session?.confirmations?.[TWO_FACTOR_FACTOR];
     if (!(await this.useCode(em, record, code, { recovery, confirmedAt }))) {
-      await factors.failed(TWO_FACTOR_FACTOR, userSource, userId);
       // Someone typing a recovery code may have no phone: don't send them to the app
       const reason = recovery && looksLikeRecoveryCode(code) ? "invalid_recovery_code" : "invalid_code";
       await this.emit("two_factor_failed", { ...who, operation, reason });

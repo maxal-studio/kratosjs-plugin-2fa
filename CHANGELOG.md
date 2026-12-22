@@ -28,7 +28,9 @@ KratosJs 4, stay on `4.x`.
 ### Added
 
 - The `totp` confirm method: users with 2FA confirm with a code (`POST /auth/confirm`,
-  `requireFreshAuth(panel, { methods: ['totp'] })`); a `2fa-totp` sign-in counts as one.
+  `requireFreshAuth(panel, { methods: ['totp'] })`); a `2fa-totp` sign-in with an
+  authenticator code counts as one, a sign-in with a recovery code does not (the step answers
+  `{ passed: true, confirms: 'recovery' }`; taken as recommended, owner to confirm).
   Recovery codes are refused for step-up, and the confirm dialog shows no recovery link.
   (Gamnoid #38)
 - `resetAction({ authorize, reason })`: an admin action that turns a user's 2FA off, with a
@@ -50,6 +52,9 @@ KratosJs 4, stay on `4.x`.
   scope, they showed the bare keys).
 - After the admin's confirm dialog, a `/disable` or `/recovery-codes` request sent again with the
   TOTP code the user just confirmed with is accepted (the code was refused as used).
+- The settings routes reserve an attempt on the factor budget before checking a code (core's
+  `factors.reserve()`): with `blocked` then `failed`, parallel wrong codes could each be checked
+  before the first one was counted. (Gamnoid #38)
 
 ## 4.0.0
 

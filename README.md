@@ -183,8 +183,11 @@ import { requireFreshAuth } from '@maxal_studio/kratosjs';
 panel.route('post', '/payouts', requireFreshAuth(panel, { within: '5m', methods: ['totp'] }), handler);
 ```
 
-A sign-in that passed the `2fa-totp` step counts as a `totp` confirmation (with KratosJs 5.0.0
-also one that passed it with a recovery code: core stamps the step, not how it was answered).
+A sign-in that passed the `2fa-totp` step with a code from the authenticator counts as a `totp`
+confirmation. One that passed it with a recovery code does not: the step answers core's
+`{ passed: true, confirms: 'recovery' }`, so the session is stamped `recovery` and a route that
+asks for `methods: ['totp']` still asks for a code (a recovery code is the way back in, not
+step-up).
 **Recovery codes are refused for step-up**: they work at sign-in and to turn 2FA off only (the
 dialog shows no recovery link).
 
@@ -205,6 +208,8 @@ The settings routes and the reset action emit auth events through core's emitter
   /auth/confirm` and the settings routes. When it is spent, each of them refuses (`429` with
   `Retry-After` on the settings routes), even with the right code. Sign-in challenges also keep
   core's per-challenge limit (`challengeAttempts`, 5 wrong codes, then the password again).
+  The settings routes count an attempt before checking the code (core's `factors.reserve()`, one
+  atomic count), so of many requests sent at once at most the budget's worth are checked.
   The counts live in the auth store's counters: with several instances, use a shared store.
 - Turning 2FA off needs a current code or a recovery code. Enabling and replacing the recovery
   codes need a code from the authenticator.

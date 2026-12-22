@@ -14,6 +14,8 @@ import { fakeAuth } from '../test/fakeAuth';
 
 const USER = { id: 'b1f8c7a2-0000-4000-8000-000000000001', email: 'ada@example.com' };
 const KEY = crypto.randomBytes(32);
+/** What the 2fa-totp step answers for a recovery code: passed, but not a TOTP confirmation. */
+const RECOVERY = { passed: true, confirms: 'recovery' };
 let record: any;
 let routes: Record<string, (req: any, res: any) => Promise<void>>;
 let challenges: Record<string, any>;
@@ -209,24 +211,24 @@ describe('recovery codes', () => {
 	it('signs in with a recovery code once', async () => {
 		const { codes } = await enroll();
 		const totp = challenges[TWO_FACTOR_CHALLENGE_TYPE];
-		expect(await totp.verify(USER, { code: codes[0] }, ctx)).toBe(true);
+		expect(await totp.verify(USER, { code: codes[0] }, ctx)).toEqual(RECOVERY);
 		expect(await totp.verify(USER, { code: codes[0] }, ctx)).toBe(false);
 		// Typed in capitals with spaces instead of dashes
-		expect(await totp.verify(USER, { code: codes[1].toUpperCase().replace(/-/g, ' ') }, ctx)).toBe(true);
+		expect(await totp.verify(USER, { code: codes[1].toUpperCase().replace(/-/g, ' ') }, ctx)).toEqual(RECOVERY);
 		expect((await call('get /auth/2fa/status')).body.recoveryCodesLeft).toBe(8);
 	});
 
 	it('reports 0 codes left once every code is used', async () => {
 		new TwoFactorPlugin({ recoveryCodes: 1 }).register(fakePanel());
 		const { codes } = await enroll();
-		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: codes[0] }, ctx)).toBe(true);
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: codes[0] }, ctx)).toEqual(RECOVERY);
 		expect((await call('get /auth/2fa/status')).body).toMatchObject({ enabled: true, recoveryCodesLeft: 0 });
 	});
 
 	it('accepts a code typed with look-alikes (O for 0, I or L for 1)', async () => {
 		const { codes } = await enroll();
 		const typed = codes[2].replace(/0/g, 'O').replace(/1/g, 'l').toUpperCase();
-		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: typed }, ctx)).toBe(true);
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: typed }, ctx)).toEqual(RECOVERY);
 	});
 
 	it('says how long to wait after too many wrong codes on the settings page', async () => {
@@ -275,8 +277,8 @@ describe('recovery codes', () => {
 		expect(res.body.recoveryCodes).toHaveLength(10);
 		expect(res.body.recoveryCodes).not.toContain(codes[0]);
 		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: codes[0] }, ctx)).toBe(false);
-		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: res.body.recoveryCodes[0] }, ctx)).toBe(
-			true,
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: res.body.recoveryCodes[0] }, ctx)).toEqual(
+			RECOVERY,
 		);
 	});
 
@@ -340,7 +342,7 @@ describe('required enrolment', () => {
 
 		// The codes shown work
 		vi.setSystemTime(new Date('2026-12-18T10:00:35Z'));
-		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: shown.recoveryCodes[0] }, ctx)).toBe(true);
+		expect(await challenges[TWO_FACTOR_CHALLENGE_TYPE].verify(USER, { code: shown.recoveryCodes[0] }, ctx)).toEqual(RECOVERY);
 
 		// Next sign-in: the usual code step, nothing else
 		expect(await enrollStep.isRequired(USER, ctx)).toBe(false);
