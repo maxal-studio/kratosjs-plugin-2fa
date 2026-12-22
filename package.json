@@ -1,6 +1,6 @@
 {
   "name": "@maxal_studio/kratosjs-plugin-2fa",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "description": "Two-factor authentication (Google Authenticator / TOTP) for KratosJs panels",
   "main": "./dist/server/index.js",
   "types": "./dist/server/index.d.ts",

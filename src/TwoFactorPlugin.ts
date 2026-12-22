@@ -848,8 +848,13 @@ export class TwoFactorPlugin extends Plugin {
       return false;
     }
     // Only where fresh auth was checked first (disable, regenerate): the session's own TOTP
-    // confirmation may vouch for the code it was made with
-    const confirmedAt = operation === "enable" ? undefined : req.auth?.session?.confirmations?.[TWO_FACTOR_FACTOR];
+    // confirmation through POST /auth/confirm may vouch for the code it was made with. A
+    // sign-in's TOTP step never does (its stamp is the session's `createdAt`; core stamps a
+    // later confirmation after it): the code that signed in is not taken a second time.
+    const session = req.auth?.session;
+    const stamp = operation === "enable" ? undefined : session?.confirmations?.[TWO_FACTOR_FACTOR];
+    const confirmedAt =
+      typeof stamp === "number" && session && stamp > session.createdAt.getTime() ? stamp : undefined;
     if (!(await this.useCode(em, record, code, { recovery, confirmedAt }))) {
       // Someone typing a recovery code may have no phone: don't send them to the app
       const reason = recovery && looksLikeRecoveryCode(code) ? "invalid_recovery_code" : "invalid_code";

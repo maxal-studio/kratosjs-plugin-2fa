@@ -441,6 +441,23 @@ describe('review: step-up and settings codes, replay across routes', () => {
 		expect(retry.body).toEqual({ disabled: true });
 	});
 
+	it('the code that signed in does not disable 2FA or replace the recovery codes (E0 review)', async () => {
+		const { secret } = await enrol('observed@example.com', 'observed-password-1');
+		nextStep();
+		// A stolen password and one observed code: they sign in, and the sign-in counts as fresh
+		const code = generateToken(secret);
+		const client = app.client();
+		await client.login({ email: 'observed@example.com', password: 'observed-password-1' });
+		expect((await client.post('/auth/challenge', { type: '2fa-totp', payload: { code } })).status).toBe(200);
+		// The same code again is no proof: only a code confirmed through /auth/confirm is taken twice
+		const disable = await client.post<any>('/auth/2fa/disable', { code });
+		expect(disable.status).toBe(400);
+		expect(disable.body.code).toBe('invalid_code');
+		const regenerate = await client.post<any>('/auth/2fa/recovery-codes', { code });
+		expect(regenerate.status).toBe(400);
+		expect((await client.get<any>('/auth/2fa/status')).body.enabled).toBe(true);
+	});
+
 	it('regenerate after a TOTP step-up with the same code', async () => {
 		const { id, secret } = await enrol('regen@example.com', 'regen-password-1');
 		const stale = await app.as(id);

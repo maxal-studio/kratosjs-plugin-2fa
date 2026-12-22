@@ -1,5 +1,17 @@
 # Changelog
 
+## 5.0.1
+
+### Security
+
+- The code that signed in no longer disables two-factor or replaces the recovery codes. `POST /auth/2fa/disable`
+  and `/recovery-codes` take a code a second time only after a confirmation made with it through
+  `POST /auth/confirm` (the admin's confirm dialog sends the request again with the same code); the sign-in's own
+  `totp` stamp, made when the session was created, no longer vouches for it. Before, a stolen password and one
+  observed code could turn 2FA off within 90 seconds of signing in. Pair it with core 5.1's
+  `auth({ freshAuth: { signInCounts: ['password'] } })` so the sign-in's TOTP step does not count as a `totp`
+  step-up either.
+
 ## 5.0.0
 
 For KratosJs 5 (`@maxal_studio/kratosjs` and `@maxal_studio/kratosjs-react` `^5.0.0`). For
