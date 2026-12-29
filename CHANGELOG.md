@@ -1,6 +1,6 @@
 # Changelog
 
-## 5.0.2 (unreleased)
+## 5.0.2
 
 No action needed. Works with KratosJs `^5.0.0`.
 
