@@ -1,5 +1,14 @@
 # Changelog
 
+## 5.0.2 (unreleased)
+
+No action needed. Works with KratosJs `^5.0.0`.
+
+### Fixed
+
+- The plugin loads in an app that does not have `@mikro-orm/migrations` (an optional peer: only an app that runs migrations
+  needs it). Importing the plugin failed there with "Cannot find package".
+
 ## 5.0.1
 
 ### Security
